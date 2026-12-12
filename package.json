@@ -1,15 +1,17 @@
 {
   "name": "vanilla-to-do-list",
   "version": "1.0.0",
-  "description": "Vanilla JavaScript Todo List application",
+  "description": "TASKFLOW NEXUS — Productivity & Task Management Platform",
   "main": "server.js",
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "build": "node --check server.js && node --check app.js",
-    "lint": "node --check server.js && node --check app.js"
+    "build": "node --check server.js && node --check js/app.js && node --check js/router.js && node --check js/storage.js && node --check js/state.js && node --check js/tasks.js && node --check js/projects.js && node --check js/goals.js && node --check js/calendar.js && node --check js/analytics.js && node --check js/focus.js && node --check js/notifications.js && node --check js/search.js && node --check js/utils.js",
+    "lint": "node --check server.js && node --check js/app.js && node --check js/router.js && node --check js/storage.js && node --check js/state.js && node --check js/tasks.js && node --check js/projects.js && node --check js/goals.js && node --check js/calendar.js && node --check js/analytics.js && node --check js/focus.js && node --check js/notifications.js && node --check js/search.js && node --check js/utils.js"
   },
   "dependencies": {
-    "express": "^4.21.2"
+    "chart.js": "^4.6.3",
+    "express": "^4.21.2",
+    "lucide": "^1.91.0"
   }
 }

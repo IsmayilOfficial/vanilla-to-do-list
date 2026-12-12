@@ -12,6 +12,15 @@ app.use((req, res, next) => {
   next();
 });
 
+app.use(
+  '/vendor/lucide',
+  express.static(path.join(__dirname, 'node_modules', 'lucide', 'dist', 'umd'))
+);
+app.use(
+  '/vendor/chartjs',
+  express.static(path.join(__dirname, 'node_modules', 'chart.js', 'dist'))
+);
+
 app.use(express.static(path.join(__dirname)));
 
 app.get('/', (req, res) => {
@@ -19,5 +28,5 @@ app.get('/', (req, res) => {
 });
 
 app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server listening on http://0.0.0.0:${PORT}`);
+  console.log(`TASKFLOW NEXUS running at http://0.0.0.0:${PORT}`);
 });

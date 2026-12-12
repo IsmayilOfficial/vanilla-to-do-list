@@ -1,0 +1,316 @@
+import { generateId } from './utils.js';
+
+export const STORAGE_KEY = 'taskflow_nexus_v1';
+export const LEGACY_TODOS_KEY = 'todos';
+export const SCHEMA_VERSION = 1;
+
+const VALID_PRIORITIES = new Set(['low', 'medium', 'high', 'urgent']);
+const VALID_STATUSES = new Set(['todo', 'in_progress', 'completed', 'archived']);
+const VALID_THEMES = new Set(['dark', 'light', 'system']);
+
+export function createDefaultState() {
+  const now = new Date().toISOString();
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    tasks: [],
+    projects: [],
+    goals: [],
+    focusSessions: [],
+    notifications: [],
+    activities: [],
+    settings: {
+      userName: 'Workspace User',
+      userRole: 'Personal Workspace',
+      theme: 'dark',
+      sidebarCollapsed: false,
+      pomodoroFocusMin: 25,
+      pomodoroShortMin: 5,
+      pomodoroLongMin: 15,
+    },
+    meta: {
+      migratedLegacyTodos: false,
+      migratedLegacyCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    },
+  };
+}
+
+export function safeJsonParse(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeTask(raw = {}) {
+  const now = new Date().toISOString();
+  const title = String(raw.title || '').trim();
+  const status = VALID_STATUSES.has(raw.status) ? raw.status : 'todo';
+  const priority = VALID_PRIORITIES.has(raw.priority) ? raw.priority : 'medium';
+
+  const subtasks = Array.isArray(raw.subtasks)
+    ? raw.subtasks
+        .filter((s) => s && typeof s.title === 'string' && s.title.trim())
+        .map((s) => ({
+          id: typeof s.id === 'string' && s.id ? s.id : generateId('sub'),
+          title: s.title.trim().slice(0, 200),
+          completed: Boolean(s.completed),
+        }))
+    : [];
+
+  const tags = Array.isArray(raw.tags)
+    ? [...new Set(raw.tags.map((t) => String(t).trim()).filter(Boolean))].slice(0, 12)
+    : [];
+
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : generateId('tsk'),
+    title: title.slice(0, 240),
+    description: typeof raw.description === 'string' ? raw.description.slice(0, 2000) : '',
+    priority,
+    status,
+    category: typeof raw.category === 'string' && raw.category.trim() ? raw.category.trim().slice(0, 60) : 'General',
+    projectId: typeof raw.projectId === 'string' ? raw.projectId : '',
+    goalId: typeof raw.goalId === 'string' ? raw.goalId : '',
+    createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
+    dueDate: typeof raw.dueDate === 'string' ? raw.dueDate : '',
+    dueTime: typeof raw.dueTime === 'string' ? raw.dueTime : '',
+    tags,
+    estimatedMinutes: Math.max(0, Number(raw.estimatedMinutes) || 0),
+    actualMinutes: Math.max(0, Number(raw.actualMinutes) || 0),
+    subtasks,
+    completedAt:
+      status === 'completed'
+        ? typeof raw.completedAt === 'string' && raw.completedAt
+          ? raw.completedAt
+          : now
+        : null,
+  };
+}
+
+export function normalizeProject(raw = {}) {
+  const now = new Date().toISOString();
+  const validStatuses = new Set(['active', 'on_hold', 'completed']);
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : generateId('prj'),
+    name: String(raw.name || 'Untitled Project').trim().slice(0, 120),
+    description: typeof raw.description === 'string' ? raw.description.slice(0, 1000) : '',
+    color: typeof raw.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(raw.color) ? raw.color : '#8B5CF6',
+    icon: typeof raw.icon === 'string' && raw.icon ? raw.icon : 'folder-kanban',
+    startDate: typeof raw.startDate === 'string' ? raw.startDate : '',
+    deadline: typeof raw.deadline === 'string' ? raw.deadline : '',
+    status: validStatuses.has(raw.status) ? raw.status : 'active',
+    createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
+  };
+}
+
+export function normalizeGoal(raw = {}) {
+  const now = new Date().toISOString();
+  const validStatuses = new Set(['active', 'completed']);
+  const milestones = Array.isArray(raw.milestones)
+    ? raw.milestones
+        .filter((m) => m && typeof m.title === 'string' && m.title.trim())
+        .map((m) => ({
+          id: typeof m.id === 'string' && m.id ? m.id : generateId('mil'),
+          title: m.title.trim().slice(0, 200),
+          completed: Boolean(m.completed),
+        }))
+    : [];
+
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : generateId('gol'),
+    title: String(raw.title || 'Untitled Goal').trim().slice(0, 160),
+    description: typeof raw.description === 'string' ? raw.description.slice(0, 1000) : '',
+    targetDate: typeof raw.targetDate === 'string' ? raw.targetDate : '',
+    status: validStatuses.has(raw.status) ? raw.status : 'active',
+    milestones,
+    createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
+    completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
+  };
+}
+
+export function validateAndNormalizeState(raw) {
+  const base = createDefaultState();
+  if (!raw || typeof raw !== 'object') return base;
+
+  const tasks = Array.isArray(raw.tasks)
+    ? raw.tasks.map(normalizeTask).filter((t) => t.title.length > 0)
+    : [];
+
+  const projects = Array.isArray(raw.projects)
+    ? raw.projects.map(normalizeProject).filter((p) => p.name.length > 0)
+    : [];
+
+  const goals = Array.isArray(raw.goals)
+    ? raw.goals.map(normalizeGoal).filter((g) => g.title.length > 0)
+    : [];
+
+  const focusSessions = Array.isArray(raw.focusSessions)
+    ? raw.focusSessions
+        .filter((s) => s && typeof s.durationMinutes === 'number' && s.durationMinutes > 0)
+        .map((s) => ({
+          id: typeof s.id === 'string' && s.id ? s.id : generateId('foc'),
+          mode: s.mode || 'focus',
+          durationMinutes: Math.round(s.durationMinutes),
+          taskId: typeof s.taskId === 'string' ? s.taskId : '',
+          completedAt: typeof s.completedAt === 'string' ? s.completedAt : new Date().toISOString(),
+        }))
+    : [];
+
+  const notifications = Array.isArray(raw.notifications)
+    ? raw.notifications
+        .filter((n) => n && typeof n.title === 'string')
+        .slice(0, 100)
+        .map((n) => ({
+          id: typeof n.id === 'string' && n.id ? n.id : generateId('ntf'),
+          type: n.type || 'info',
+          title: String(n.title).slice(0, 180),
+          message: String(n.message || '').slice(0, 300),
+          route: typeof n.route === 'string' ? n.route : 'overview',
+          read: Boolean(n.read),
+          dedupeKey: typeof n.dedupeKey === 'string' ? n.dedupeKey : '',
+          createdAt: typeof n.createdAt === 'string' ? n.createdAt : new Date().toISOString(),
+        }))
+    : [];
+
+  const activities = Array.isArray(raw.activities)
+    ? raw.activities
+        .filter((a) => a && typeof a.text === 'string')
+        .slice(0, 80)
+        .map((a) => ({
+          id: typeof a.id === 'string' && a.id ? a.id : generateId('act'),
+          text: String(a.text).slice(0, 220),
+          createdAt: typeof a.createdAt === 'string' ? a.createdAt : new Date().toISOString(),
+        }))
+    : [];
+
+  const s = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
+  const settings = {
+    userName: typeof s.userName === 'string' && s.userName.trim() ? s.userName.trim().slice(0, 80) : 'Workspace User',
+    userRole: typeof s.userRole === 'string' && s.userRole.trim() ? s.userRole.trim().slice(0, 80) : 'Personal Workspace',
+    theme: VALID_THEMES.has(s.theme) ? s.theme : 'dark',
+    sidebarCollapsed: Boolean(s.sidebarCollapsed),
+    pomodoroFocusMin: Math.min(90, Math.max(1, Number(s.pomodoroFocusMin) || 25)),
+    pomodoroShortMin: Math.min(30, Math.max(1, Number(s.pomodoroShortMin) || 5)),
+    pomodoroLongMin: Math.min(60, Math.max(1, Number(s.pomodoroLongMin) || 15)),
+  };
+
+  const m = raw.meta && typeof raw.meta === 'object' ? raw.meta : {};
+  const meta = {
+    migratedLegacyTodos: Boolean(m.migratedLegacyTodos),
+    migratedLegacyCount: Number(m.migratedLegacyCount) || 0,
+    createdAt: typeof m.createdAt === 'string' ? m.createdAt : base.meta.createdAt,
+    updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : base.meta.updatedAt,
+  };
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    tasks,
+    projects,
+    goals,
+    focusSessions,
+    notifications,
+    activities,
+    settings,
+    meta,
+  };
+}
+
+export function migrateLegacyTodos(state) {
+  if (state.meta.migratedLegacyTodos) {
+    return { state, migratedCount: 0 };
+  }
+
+  let rawLegacy = null;
+  try {
+    rawLegacy = localStorage.getItem(LEGACY_TODOS_KEY);
+  } catch {
+    return { state, migratedCount: 0 };
+  }
+
+  if (!rawLegacy) {
+    return { state, migratedCount: 0 };
+  }
+
+  const parsed = safeJsonParse(rawLegacy);
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    state.meta.migratedLegacyTodos = true;
+    return { state, migratedCount: 0 };
+  }
+
+  const importedTasks = [];
+  for (const entry of parsed) {
+    if (typeof entry === 'string' && entry.trim()) {
+      importedTasks.push(
+        normalizeTask({
+          title: entry.trim(),
+          category: 'Migrated',
+          priority: 'medium',
+          status: 'todo',
+          tags: ['legacy-import'],
+        })
+      );
+    } else if (entry && typeof entry === 'object' && typeof entry.title === 'string' && entry.title.trim()) {
+      importedTasks.push(
+        normalizeTask({
+          ...entry,
+          category: entry.category || 'Migrated',
+        })
+      );
+    }
+  }
+
+  state.tasks = [...importedTasks, ...state.tasks];
+  state.meta.migratedLegacyTodos = true;
+  state.meta.migratedLegacyCount = importedTasks.length;
+
+  if (importedTasks.length > 0) {
+    state.activities.unshift({
+      id: generateId('act'),
+      text: `Migrated ${importedTasks.length} legacy task${importedTasks.length === 1 ? '' : 's'} from original storage`,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  return { state, migratedCount: importedTasks.length };
+}
+
+export function loadStateFromStorage() {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return { state: createDefaultState(), migratedCount: 0, error: 'Storage read unavailable' };
+  }
+
+  const parsed = safeJsonParse(raw);
+  const state = validateAndNormalizeState(parsed);
+  const { state: migratedState, migratedCount } = migrateLegacyTodos(state);
+
+  if (migratedCount > 0 || !raw) {
+    saveStateToStorage(migratedState);
+  }
+
+  return { state: migratedState, migratedCount, error: null };
+}
+
+export function saveStateToStorage(state) {
+  try {
+    state.meta.updatedAt = new Date().toISOString();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return { ok: true, error: null };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to save to localStorage' };
+  }
+}
+
+export function clearAppStorage() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}

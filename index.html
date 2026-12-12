@@ -1,39 +1,230 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link
-    href="https://fonts.googleapis.com/css?family=Poppins&display=swap"
-    rel="stylesheet"
-  />
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.3/css/all.min.css" integrity="sha512-iBBXm8fW90+nuLcSKlbmrPcLa0OT92xO1BIsZ+ywDWZCvqsWgccV3gFoRBv0z+8dLJgyAHIhR35VZc2oM/gI1w==" crossorigin="anonymous" />
-  <link rel="stylesheet" href="./style.css">
-    <title>Todo list</title>
-   
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TASKFLOW NEXUS — Productivity & Task Management</title>
+  <meta name="description" content="TASKFLOW NEXUS is a dark-first productivity and task management workspace with Kanban, Calendar, Focus Timer, Projects, Goals, and Analytics.">
+  <meta property="og:title" content="TASKFLOW NEXUS">
+  <meta property="og:description" content="Premium productivity and task management workspace.">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="/css/reset.css">
+  <link rel="stylesheet" href="/css/variables.css">
+  <link rel="stylesheet" href="/css/layout.css">
+  <link rel="stylesheet" href="/css/components.css">
+  <link rel="stylesheet" href="/css/responsive.css">
 </head>
 <body>
+  <div id="app-shell" class="app-shell">
+    <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
-    <header>
-        <h1>Ismayil's Todo List</h1>
-    </header>
-    <form>
-        <input type="text" class="todo-input">
-        <button class="todo-button" type="submit">
-            <i class="fas fa-plus-square"></i>
+    <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-header">
+        <a href="#overview" class="brand-mark" data-route="overview">
+          <span class="brand-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 11l3 3L22 4"></path>
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+            </svg>
+          </span>
+          <span class="brand-name">TASKFLOW NEXUS</span>
+        </a>
+        <button id="sidebar-collapse-btn" class="sidebar-collapse-btn" type="button" aria-label="Collapse sidebar" title="Collapse sidebar">
+          <i data-lucide="panel-left-close" width="18" height="18"></i>
         </button>
-        <div class="select">
-            <select name="todos" class="filter-todo" >
-                <option value="all">All</option>
-                <option value="completed">Completed</option>
-                <option value="uncompleted">Uncompleted</option>
+      </div>
 
-            </select>
+      <nav class="sidebar-nav-scroll" aria-label="Workspace routes">
+        <div class="nav-section">
+          <div class="nav-section-label">Workspace</div>
+          <button class="nav-item active" type="button" data-route="overview" data-tooltip="Overview">
+            <i class="nav-icon" data-lucide="layout-dashboard"></i>
+            <span class="nav-label">Overview</span>
+          </button>
+          <button class="nav-item" type="button" data-route="tasks" data-tooltip="My Tasks">
+            <i class="nav-icon" data-lucide="check-square"></i>
+            <span class="nav-label">My Tasks</span>
+            <span class="nav-count" id="nav-count-tasks">0</span>
+          </button>
+          <button class="nav-item" type="button" data-route="today" data-tooltip="Today">
+            <i class="nav-icon" data-lucide="sun"></i>
+            <span class="nav-label">Today</span>
+            <span class="nav-count" id="nav-count-today">0</span>
+          </button>
+          <button class="nav-item" type="button" data-route="upcoming" data-tooltip="Upcoming">
+            <i class="nav-icon" data-lucide="calendar-clock"></i>
+            <span class="nav-label">Upcoming</span>
+            <span class="nav-count" id="nav-count-upcoming">0</span>
+          </button>
+          <button class="nav-item" type="button" data-route="calendar" data-tooltip="Calendar">
+            <i class="nav-icon" data-lucide="calendar-days"></i>
+            <span class="nav-label">Calendar</span>
+          </button>
+          <button class="nav-item" type="button" data-route="kanban" data-tooltip="Kanban Board">
+            <i class="nav-icon" data-lucide="columns-3"></i>
+            <span class="nav-label">Kanban Board</span>
+          </button>
         </div>
-    </form>
-    <div class="todo-container">
-        <ul class="todo-list"></ul>
+
+        <div class="nav-section">
+          <div class="nav-section-label">Planning &amp; Insights</div>
+          <button class="nav-item" type="button" data-route="projects" data-tooltip="Projects">
+            <i class="nav-icon" data-lucide="folder-kanban"></i>
+            <span class="nav-label">Projects</span>
+            <span class="nav-count" id="nav-count-projects">0</span>
+          </button>
+          <button class="nav-item" type="button" data-route="goals" data-tooltip="Goals">
+            <i class="nav-icon" data-lucide="target"></i>
+            <span class="nav-label">Goals</span>
+            <span class="nav-count" id="nav-count-goals">0</span>
+          </button>
+          <button class="nav-item" type="button" data-route="focus" data-tooltip="Focus Mode">
+            <i class="nav-icon" data-lucide="timer"></i>
+            <span class="nav-label">Focus Mode</span>
+          </button>
+          <button class="nav-item" type="button" data-route="analytics" data-tooltip="Analytics">
+            <i class="nav-icon" data-lucide="bar-chart-3"></i>
+            <span class="nav-label">Analytics</span>
+          </button>
+          <button class="nav-item" type="button" data-route="archive" data-tooltip="Archive">
+            <i class="nav-icon" data-lucide="archive"></i>
+            <span class="nav-label">Archive</span>
+            <span class="nav-count" id="nav-count-archive">0</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="nav-item" type="button" data-route="settings" data-tooltip="Settings">
+          <i class="nav-icon" data-lucide="settings"></i>
+          <span class="nav-label">Settings</span>
+        </button>
+        <button class="nav-item" type="button" data-route="help" data-tooltip="Help &amp; Support">
+          <i class="nav-icon" data-lucide="life-buoy"></i>
+          <span class="nav-label">Help &amp; Support</span>
+        </button>
+        <button id="sidebar-profile-btn" class="sidebar-profile-btn" type="button" data-route="settings" title="Workspace Profile &amp; Preferences">
+          <span class="profile-avatar" id="sidebar-avatar">TF</span>
+          <span class="profile-meta">
+            <span class="profile-name" id="sidebar-profile-name">Workspace User</span>
+            <span class="profile-role" id="sidebar-profile-role">Personal Workspace</span>
+          </span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="main-workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobile-menu-btn" class="mobile-menu-btn" type="button" aria-label="Open navigation menu" aria-expanded="false">
+            <i data-lucide="menu" width="20" height="20"></i>
+          </button>
+          <nav class="breadcrumbs" aria-label="Breadcrumb">
+            <span class="breadcrumb-root">Taskflow Nexus</span>
+            <span aria-hidden="true">/</span>
+            <span id="breadcrumb-current" class="breadcrumb-current">Overview</span>
+          </nav>
+        </div>
+
+        <div class="topbar-right">
+          <button id="global-search-btn" class="search-trigger" type="button" aria-label="Open global search and command palette">
+            <span class="search-trigger-left">
+              <i data-lucide="search" width="15" height="15"></i>
+              <span class="search-trigger-text">Search tasks, projects...</span>
+            </span>
+            <span class="kbd-hint">⌘K</span>
+          </button>
+
+          <button id="quick-add-btn" class="btn btn-primary btn-sm" type="button" title="Create new task (N)">
+            <i data-lucide="plus" width="16" height="16"></i>
+            <span class="btn-label-desktop">Quick Add</span>
+          </button>
+
+          <div class="topbar-dropdown-wrap">
+            <button id="theme-cycle-btn" class="icon-btn" type="button" aria-label="Switch theme" aria-haspopup="true" aria-expanded="false" title="Theme: Dark / Light / System">
+              <i id="theme-icon" data-lucide="moon" width="17" height="17"></i>
+            </button>
+            <div id="theme-dropdown" class="dropdown-panel" hidden role="menu" aria-label="Theme selection">
+              <div class="dropdown-header">Appearance</div>
+              <div class="dropdown-list">
+                <button class="dropdown-item" type="button" data-theme-choice="dark">
+                  <i data-lucide="moon" width="15" height="15"></i>
+                  <span>Dark</span>
+                </button>
+                <button class="dropdown-item" type="button" data-theme-choice="light">
+                  <i data-lucide="sun" width="15" height="15"></i>
+                  <span>Light</span>
+                </button>
+                <button class="dropdown-item" type="button" data-theme-choice="system">
+                  <i data-lucide="monitor" width="15" height="15"></i>
+                  <span>System</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="topbar-dropdown-wrap">
+            <button id="notif-btn" class="icon-btn" type="button" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" title="Notifications">
+              <i data-lucide="bell" width="17" height="17"></i>
+              <span id="notif-badge" class="notif-count-badge" hidden>0</span>
+            </button>
+            <div id="notif-dropdown" class="dropdown-panel notification-panel" hidden role="region" aria-label="Notification center">
+              <div class="dropdown-header">
+                <span>Notifications</span>
+                <div style="display:flex; gap:8px;">
+                  <button id="notif-mark-all" class="btn btn-ghost btn-sm" type="button">Mark read</button>
+                  <button id="notif-clear-all" class="btn btn-ghost btn-sm" type="button">Clear</button>
+                </div>
+              </div>
+              <div id="notif-list" class="dropdown-list"></div>
+            </div>
+          </div>
+
+          <div class="topbar-dropdown-wrap">
+            <button id="profile-menu-btn" class="icon-btn" type="button" aria-label="Profile menu" aria-haspopup="true" aria-expanded="false" title="Account &amp; Workspace">
+              <span class="profile-avatar" id="topbar-avatar" style="width:26px;height:26px;font-size:0.6875rem;">TF</span>
+            </button>
+            <div id="profile-dropdown" class="dropdown-panel" hidden role="menu" aria-label="Profile menu">
+              <div class="dropdown-header">
+                <span id="dropdown-user-name">Workspace User</span>
+              </div>
+              <div class="dropdown-list">
+                <button class="dropdown-item" type="button" data-profile-action="focus">
+                  <i data-lucide="timer" width="15" height="15"></i>
+                  <span>Focus Mode</span>
+                </button>
+                <button class="dropdown-item" type="button" data-profile-action="settings">
+                  <i data-lucide="settings" width="15" height="15"></i>
+                  <span>Workspace Settings</span>
+                </button>
+                <button class="dropdown-item" type="button" data-profile-action="export">
+                  <i data-lucide="download" width="15" height="15"></i>
+                  <span>Export JSON Backup</span>
+                </button>
+                <button class="dropdown-item" type="button" data-profile-action="help">
+                  <i data-lucide="keyboard" width="15" height="15"></i>
+                  <span>Keyboard Shortcuts</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main id="view-container" class="view-container" tabindex="-1"></main>
     </div>
-    <script src="/app.js"></script>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="palette-root"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+
+  <script src="/vendor/lucide/lucide.min.js"></script>
+  <script src="/vendor/chartjs/chart.umd.min.js"></script>
+  <script type="module" src="/js/app.js"></script>
 </body>
 </html>
