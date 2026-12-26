@@ -106,7 +106,8 @@
 
   .kpi-grid,
   .cards-grid,
-  .form-grid {
+  .form-grid,
+  .guided-steps {
     grid-template-columns: 1fr;
   }
 
@@ -127,6 +128,10 @@
   .calendar-event {
     font-size: 0.6875rem;
     padding: 2px 4px;
+  }
+
+  .timegrid-scroll {
+    max-height: 440px;
   }
 
   .btn,

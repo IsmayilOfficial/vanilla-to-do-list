@@ -1,11 +1,16 @@
 import {
+  canUndo,
   clearAllWorkspaceData,
+  clearSampleWorkspace,
   exportWorkspaceJSON,
   getState,
+  hasSampleData,
   importWorkspaceJSON,
   initState,
   loadSampleWorkspace,
+  redoLastAction,
   subscribe,
+  undoLastAction,
   updateSettings,
 } from './state.js';
 import { getCurrentRoute, initRouter, navigateTo, ROUTE_TITLES } from './router.js';
@@ -111,6 +116,11 @@ function syncShellChrome() {
   setTxt('nav-count-projects', state.projects.length);
   setTxt('nav-count-goals', state.goals.filter((g) => g.status !== 'completed').length);
   setTxt('nav-count-archive', archiveCount);
+
+  const undoBtn = document.getElementById('undo-btn');
+  if (undoBtn) {
+    undoBtn.disabled = !canUndo();
+  }
 }
 
 function renderOverviewView(container) {
@@ -142,6 +152,10 @@ function renderOverviewView(container) {
       ? 'Every active task is complete. Great momentum.'
       : `${pendingTasks.length} pending task${pendingTasks.length === 1 ? '' : 's'} remaining. Stay focused on your highest priorities.`;
 
+  const isBrandNewWorkspace =
+    nonArchived.length === 0 && state.projects.length === 0 && state.goals.length === 0;
+  const sampleLoaded = hasSampleData();
+
   const header = el('div', { className: 'page-header' }, [
     el('div', {}, [
       el('h1', { className: 'page-title', textContent: getGreeting() }),
@@ -151,6 +165,21 @@ function renderOverviewView(container) {
       }),
     ]),
     el('div', { className: 'page-actions' }, [
+      sampleLoaded
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-secondary',
+              title: 'Remove sample items while keeping your own tasks',
+              onClick: () => {
+                const count = clearSampleWorkspace();
+                showToast(`Cleared ${count} sample workspace item${count === 1 ? '' : 's'}.`, 'info');
+              },
+            },
+            [icon('sparkles', 15), el('span', { textContent: 'Clear Sample Data' })]
+          )
+        : null,
       el(
         'button',
         {
@@ -171,6 +200,71 @@ function renderOverviewView(container) {
       ),
     ]),
   ]);
+
+  const guidedCard = isBrandNewWorkspace
+    ? el('section', { className: 'guided-card', ariaLabel: 'Getting started guide' }, [
+        el('div', { className: 'guided-head' }, [
+          el('div', {}, [
+            el('h2', { className: 'section-title', textContent: 'Get Started with TASKFLOW NEXUS' }),
+            el('p', {
+              className: 'text-muted',
+              style: { fontSize: '0.875rem', marginTop: '4px' },
+              textContent:
+                'Start with a clean slate or toggle the sample workspace to explore recurring schedules and hourly time-blocking.',
+            }),
+          ]),
+          el('div', { className: 'page-actions' }, [
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-secondary',
+                onClick: () => {
+                  loadSampleWorkspace();
+                  showToast('Sample workspace loaded. Clear it anytime from the top bar or Settings.', 'success');
+                },
+              },
+              [icon('sparkles', 15), el('span', { textContent: 'Load Sample Workspace' })]
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-primary',
+                onClick: () => openTaskModal(),
+              },
+              [icon('plus', 15), el('span', { textContent: 'Create First Task' })]
+            ),
+          ]),
+        ]),
+        el('div', { className: 'guided-steps' }, [
+          el('div', { className: 'guided-step' }, [
+            el('span', { className: 'guided-step-num', textContent: '01 · CAPTURE & REPEAT' }),
+            el('span', { className: 'guided-step-title', textContent: 'Set Priorities & Schedules' }),
+            el('p', {
+              className: 'guided-step-desc',
+              textContent: 'Add daily, weekday, weekly, or monthly repeat rules so completing a task schedules the next one automatically.',
+            }),
+          ]),
+          el('div', { className: 'guided-step' }, [
+            el('span', { className: 'guided-step-num', textContent: '02 · TIME-BLOCK' }),
+            el('span', { className: 'guided-step-title', textContent: 'Plan Your Calendar Grid' }),
+            el('p', {
+              className: 'guided-step-desc',
+              textContent: 'Click any hour slot in Week or Day view, or drag Anytime tasks onto exact hours to block focus windows.',
+            }),
+          ]),
+          el('div', { className: 'guided-step' }, [
+            el('span', { className: 'guided-step-num', textContent: '03 · DURABLE & REVERSIBLE' }),
+            el('span', { className: 'guided-step-title', textContent: 'Undo & IndexedDB Backup' }),
+            el('p', {
+              className: 'guided-step-desc',
+              textContent: 'Changes persist across IndexedDB and localStorage, with instant Cmd/Ctrl+Z undo for tasks, projects, and goals.',
+            }),
+          ]),
+        ]),
+      ])
+    : null;
 
   const kpis = el('div', { className: 'kpi-grid' }, [
     el('div', { className: 'kpi-card' }, [
@@ -355,8 +449,9 @@ function renderOverviewView(container) {
   ]);
 
   container.innerHTML = '';
+  container.append(header);
+  if (guidedCard) container.append(guidedCard);
   container.append(
-    header,
     kpis,
     el('div', { className: 'dashboard-grid' }, [
       prioritiesCard,
@@ -522,12 +617,13 @@ function renderSettingsView(container) {
     ]),
   ]);
 
+  const sampleLoaded = hasSampleData();
   const dataCard = el('div', { className: 'surface-card col-span-12' }, [
     el('h2', { className: 'section-title', style: { marginBottom: '8px' }, textContent: 'Data Management & Migration' }),
     el('p', {
       className: 'text-muted',
       style: { fontSize: '0.875rem', marginBottom: '16px' },
-      textContent: `Schema v${state.schemaVersion} · ${state.tasks.length} tasks · ${state.projects.length} projects · ${state.goals.length} goals · Legacy migration: ${state.meta.migratedLegacyCount} imported from "todos".`,
+      textContent: `Schema v${state.schemaVersion} · Storage: ${state.meta.storageEngine || 'IndexedDB + localStorage'} · ${state.tasks.length} tasks · ${state.projects.length} projects · ${state.goals.length} goals · Legacy migration: ${state.meta.migratedLegacyCount} imported from "todos".`,
     }),
     fileInput,
     el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '10px' } }, [
@@ -565,11 +661,16 @@ function renderSettingsView(container) {
           type: 'button',
           className: 'btn btn-secondary',
           onClick: () => {
-            loadSampleWorkspace();
-            showToast('Sample tasks, projects, and goals added.', 'success');
+            if (sampleLoaded) {
+              const removed = clearSampleWorkspace();
+              showToast(`Removed ${removed} sample item${removed === 1 ? '' : 's'} (kept your own tasks).`, 'info');
+            } else {
+              loadSampleWorkspace();
+              showToast('Sample tasks, projects, and goals added.', 'success');
+            }
           },
         },
-        [icon('sparkles', 15), el('span', { textContent: 'Load Sample Workspace' })]
+        [icon('sparkles', 15), el('span', { textContent: sampleLoaded ? 'Clear Sample Data' : 'Load Sample Workspace' })]
       ),
       el(
         'button',
@@ -613,6 +714,8 @@ function renderHelpView(container) {
   const shortcuts = [
     ['Cmd / Ctrl + K', 'Open Global Search & Command Palette'],
     ['N', 'Create a new task (when not typing in a field)'],
+    ['Cmd / Ctrl + Z', 'Undo last workspace mutation'],
+    ['Cmd / Ctrl + Shift + Z', 'Redo undone workspace mutation'],
     ['Cmd / Ctrl + Enter', 'Save active Task, Project, or Goal modal'],
     ['Escape', 'Close active modal, palette, or dropdown'],
   ];
@@ -637,7 +740,7 @@ function renderHelpView(container) {
       className: 'text-muted',
       style: { fontSize: '0.875rem', lineHeight: '1.6', marginBottom: '12px' },
       textContent:
-        'TASKFLOW NEXUS stores all tasks, projects, goals, focus history, and settings locally in your browser under a validated schema. Any legacy tasks previously saved under the original "todos" key are automatically migrated without overwriting your original data.',
+        'TASKFLOW NEXUS stores all tasks, recurring schedules, projects, goals, focus history, and settings locally across IndexedDB and localStorage under schema v2. Legacy tasks previously saved under the original "todos" key are migrated automatically.',
     }),
     el('button', {
       type: 'button',
@@ -752,6 +855,7 @@ function wireGlobalControls() {
   });
 
   document.getElementById('quick-add-btn')?.addEventListener('click', () => openTaskModal());
+  document.getElementById('undo-btn')?.addEventListener('click', () => undoLastAction());
 
   // Dropdown management
   const dropdowns = [
@@ -854,6 +958,22 @@ function wireGlobalControls() {
     const modalOpen =
       Boolean(document.getElementById('modal-root')?.children.length) ||
       Boolean(document.getElementById('palette-root')?.children.length);
+
+    if (!isTyping && !modalOpen && (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        redoLastAction();
+      } else {
+        undoLastAction();
+      }
+      return;
+    }
+
+    if (!isTyping && !modalOpen && (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      redoLastAction();
+      return;
+    }
 
     if (!isTyping && !modalOpen && e.key.toLowerCase() === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();

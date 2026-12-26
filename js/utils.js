@@ -73,6 +73,63 @@ export function addDaysISO(isoDate, deltaDays) {
   return toISODate(dt);
 }
 
+export function addMonthsISO(isoDate, deltaMonths) {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const targetMonthIdx = m - 1 + deltaMonths;
+  const targetYear = y + Math.floor(targetMonthIdx / 12);
+  const normMonth = ((targetMonthIdx % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(targetYear, normMonth + 1, 0).getDate();
+  const clampedDay = Math.min(d, lastDayOfTargetMonth);
+  return toISODate(new Date(targetYear, normMonth, clampedDay));
+}
+
+export function computeNextOccurrenceDate(baseIsoDate, recurrence, interval = 1) {
+  const anchor = baseIsoDate || toISODate();
+  const step = Math.max(1, Number(interval) || 1);
+
+  if (recurrence === 'daily' || recurrence === 'custom_days') {
+    return addDaysISO(anchor, step);
+  }
+  if (recurrence === 'weekdays') {
+    let next = addDaysISO(anchor, 1);
+    let safety = 0;
+    while (safety < 7) {
+      const [y, m, d] = next.split('-').map(Number);
+      const dayOfWeek = new Date(y, m - 1, d).getDay();
+      if (dayOfWeek !== 0 && dayOfWeek !== 6) return next;
+      next = addDaysISO(next, 1);
+      safety += 1;
+    }
+    return next;
+  }
+  if (recurrence === 'weekly') {
+    return addDaysISO(anchor, step * 7);
+  }
+  if (recurrence === 'monthly') {
+    return addMonthsISO(anchor, step);
+  }
+  return '';
+}
+
+export function recurrenceLabel(recurrence, interval = 1) {
+  const step = Math.max(1, Number(interval) || 1);
+  if (!recurrence || recurrence === 'none') return '';
+  if (recurrence === 'daily') return step === 1 ? 'Daily' : `Every ${step} days`;
+  if (recurrence === 'weekdays') return 'Weekdays';
+  if (recurrence === 'weekly') return step === 1 ? 'Weekly' : `Every ${step} weeks`;
+  if (recurrence === 'monthly') return step === 1 ? 'Monthly' : `Every ${step} months`;
+  if (recurrence === 'custom_days') return `Every ${step} day${step === 1 ? '' : 's'}`;
+  return '';
+}
+
+export function formatHourLabel(hour24) {
+  const h = Number(hour24) % 24;
+  if (h === 0) return '12 AM';
+  if (h < 12) return `${h} AM`;
+  if (h === 12) return '12 PM';
+  return `${h - 12} PM`;
+}
+
 export function formatDisplayDate(isoDate) {
   if (!isoDate) return 'No date';
   const today = toISODate();
@@ -146,11 +203,26 @@ export function getGreeting(date = new Date()) {
   return 'Good evening, welcome back!';
 }
 
-export function showToast(message, type = 'info', duration = 3400) {
+export function showToast(message, type = 'info', duration = 3400, action = null) {
   const region = document.getElementById('toast-region');
   if (!region) return;
-  const toast = el('div', { className: `toast toast-${type}`, role: 'status' }, [
-    el('span', { textContent: message }),
+
+  const controls = [];
+  if (action && typeof action.onClick === 'function' && action.label) {
+    controls.push(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary btn-sm',
+        style: { minHeight: '26px', padding: '2px 10px', fontSize: '0.75rem' },
+        textContent: action.label,
+        onClick: () => {
+          action.onClick();
+          toast.remove();
+        },
+      })
+    );
+  }
+  controls.push(
     el(
       'button',
       {
@@ -160,7 +232,12 @@ export function showToast(message, type = 'info', duration = 3400) {
         onClick: () => toast.remove(),
       },
       [icon('x', 14)]
-    ),
+    )
+  );
+
+  const toast = el('div', { className: `toast toast-${type}`, role: 'status' }, [
+    el('span', { textContent: message }),
+    el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexShrink: '0' } }, controls),
   ]);
   region.appendChild(toast);
   refreshIcons(toast);

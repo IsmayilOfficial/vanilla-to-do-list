@@ -2,11 +2,17 @@ import { generateId } from './utils.js';
 
 export const STORAGE_KEY = 'taskflow_nexus_v1';
 export const LEGACY_TODOS_KEY = 'todos';
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
+
+const IDB_NAME = 'taskflow_nexus_db';
+const IDB_VERSION = 1;
+const IDB_STORE = 'workspace';
+const IDB_RECORD_KEY = 'primary';
 
 const VALID_PRIORITIES = new Set(['low', 'medium', 'high', 'urgent']);
 const VALID_STATUSES = new Set(['todo', 'in_progress', 'completed', 'archived']);
 const VALID_THEMES = new Set(['dark', 'light', 'system']);
+const VALID_RECURRENCES = new Set(['none', 'daily', 'weekdays', 'weekly', 'monthly', 'custom_days']);
 
 export function createDefaultState() {
   const now = new Date().toISOString();
@@ -30,6 +36,7 @@ export function createDefaultState() {
     meta: {
       migratedLegacyTodos: false,
       migratedLegacyCount: 0,
+      storageEngine: typeof indexedDB !== 'undefined' ? 'IndexedDB + localStorage' : 'localStorage',
       createdAt: now,
       updatedAt: now,
     },
@@ -50,6 +57,8 @@ export function normalizeTask(raw = {}) {
   const title = String(raw.title || '').trim();
   const status = VALID_STATUSES.has(raw.status) ? raw.status : 'todo';
   const priority = VALID_PRIORITIES.has(raw.priority) ? raw.priority : 'medium';
+  const recurrence = VALID_RECURRENCES.has(raw.recurrence) ? raw.recurrence : 'none';
+  const recurrenceInterval = Math.min(365, Math.max(1, Number(raw.recurrenceInterval) || 1));
 
   const subtasks = Array.isArray(raw.subtasks)
     ? raw.subtasks
@@ -65,8 +74,10 @@ export function normalizeTask(raw = {}) {
     ? [...new Set(raw.tags.map((t) => String(t).trim()).filter(Boolean))].slice(0, 12)
     : [];
 
+  const id = typeof raw.id === 'string' && raw.id ? raw.id : generateId('tsk');
+
   return {
-    id: typeof raw.id === 'string' && raw.id ? raw.id : generateId('tsk'),
+    id,
     title: title.slice(0, 240),
     description: typeof raw.description === 'string' ? raw.description.slice(0, 2000) : '',
     priority,
@@ -81,6 +92,17 @@ export function normalizeTask(raw = {}) {
     estimatedMinutes: Math.max(0, Number(raw.estimatedMinutes) || 0),
     actualMinutes: Math.max(0, Number(raw.actualMinutes) || 0),
     subtasks,
+    recurrence,
+    recurrenceInterval,
+    recurrenceEndDate: typeof raw.recurrenceEndDate === 'string' ? raw.recurrenceEndDate : '',
+    recurrenceSeriesId:
+      recurrence !== 'none'
+        ? typeof raw.recurrenceSeriesId === 'string' && raw.recurrenceSeriesId
+          ? raw.recurrenceSeriesId
+          : id
+        : '',
+    spawnedNextId: typeof raw.spawnedNextId === 'string' ? raw.spawnedNextId : '',
+    isSample: Boolean(raw.isSample),
     completedAt:
       status === 'completed'
         ? typeof raw.completedAt === 'string' && raw.completedAt
@@ -102,6 +124,7 @@ export function normalizeProject(raw = {}) {
     startDate: typeof raw.startDate === 'string' ? raw.startDate : '',
     deadline: typeof raw.deadline === 'string' ? raw.deadline : '',
     status: validStatuses.has(raw.status) ? raw.status : 'active',
+    isSample: Boolean(raw.isSample),
     createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
   };
 }
@@ -126,6 +149,7 @@ export function normalizeGoal(raw = {}) {
     targetDate: typeof raw.targetDate === 'string' ? raw.targetDate : '',
     status: validStatuses.has(raw.status) ? raw.status : 'active',
     milestones,
+    isSample: Boolean(raw.isSample),
     createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
     completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
   };
@@ -201,6 +225,7 @@ export function validateAndNormalizeState(raw) {
   const meta = {
     migratedLegacyTodos: Boolean(m.migratedLegacyTodos),
     migratedLegacyCount: Number(m.migratedLegacyCount) || 0,
+    storageEngine: typeof indexedDB !== 'undefined' ? 'IndexedDB + localStorage' : 'localStorage',
     createdAt: typeof m.createdAt === 'string' ? m.createdAt : base.meta.createdAt,
     updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : base.meta.updatedAt,
   };
@@ -277,6 +302,96 @@ export function migrateLegacyTodos(state) {
   return { state, migratedCount: importedTasks.length };
 }
 
+/* IndexedDB Durability Layer */
+function openWorkspaceDB() {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function loadStateFromIndexedDB() {
+  const db = await openWorkspaceDB();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.get(IDB_RECORD_KEY);
+      req.onsuccess = () => {
+        db.close();
+        resolve(req.result ? validateAndNormalizeState(req.result) : null);
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+export async function saveStateToIndexedDB(state) {
+  const db = await openWorkspaceDB();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      store.put(JSON.parse(JSON.stringify(state)), IDB_RECORD_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+async function clearIndexedDB() {
+  const db = await openWorkspaceDB();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(IDB_RECORD_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
 export function loadStateFromStorage() {
   let raw = null;
   try {
@@ -293,15 +408,18 @@ export function loadStateFromStorage() {
     saveStateToStorage(migratedState);
   }
 
-  return { state: migratedState, migratedCount, error: null };
+  return { state: migratedState, migratedCount, error: null, hadLocalData: Boolean(raw) };
 }
 
 export function saveStateToStorage(state) {
   try {
     state.meta.updatedAt = new Date().toISOString();
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    saveStateToIndexedDB(state);
     return { ok: true, error: null };
   } catch (err) {
+    // Still attempt IndexedDB if localStorage quota exceeded
+    saveStateToIndexedDB(state);
     return { ok: false, error: err?.message || 'Failed to save to localStorage' };
   }
 }
@@ -309,8 +427,9 @@ export function saveStateToStorage(state) {
 export function clearAppStorage() {
   try {
     localStorage.removeItem(STORAGE_KEY);
-    return { ok: true };
   } catch {
-    return { ok: false };
+    // ignore
   }
+  clearIndexedDB();
+  return { ok: true };
 }

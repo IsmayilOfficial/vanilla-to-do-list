@@ -2,6 +2,7 @@ import {
   addGoal,
   deleteGoal,
   getState,
+  loadSampleWorkspace,
   toggleGoalMilestone,
   updateGoal,
 } from './state.js';
@@ -287,15 +288,29 @@ export function renderGoalsView(container) {
             className: 'empty-desc',
             textContent: 'Set measurable targets with milestones and connect tasks to track real progress.',
           }),
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'btn btn-primary',
-              onClick: () => openGoalModal(),
-            },
-            [icon('plus', 15), el('span', { textContent: 'Create First Goal' })]
-          ),
+          el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', justifyContent: 'center' } }, [
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-primary',
+                onClick: () => openGoalModal(),
+              },
+              [icon('plus', 15), el('span', { textContent: 'Create First Goal' })]
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-secondary',
+                onClick: () => {
+                  loadSampleWorkspace();
+                  showToast('Sample workspace loaded.', 'success');
+                },
+              },
+              [icon('sparkles', 15), el('span', { textContent: 'Load Sample Workspace' })]
+            ),
+          ]),
         ]),
       ])
     );

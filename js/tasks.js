@@ -5,6 +5,7 @@ import {
   deleteTask,
   duplicateTask,
   getState,
+  loadSampleWorkspace,
   restoreTask,
   toggleTaskComplete,
   updateTask,
@@ -19,6 +20,7 @@ import {
   isTaskOverdue,
   priorityLabel,
   priorityWeight,
+  recurrenceLabel,
   refreshIcons,
   showConfirmDialog,
   showToast,
@@ -57,6 +59,9 @@ export function openTaskModal(existingTask = null, defaults = {}) {
     tags: defaults.tags || [],
     estimatedMinutes: defaults.estimatedMinutes || 0,
     actualMinutes: defaults.actualMinutes || 0,
+    recurrence: defaults.recurrence || 'none',
+    recurrenceInterval: defaults.recurrenceInterval || 1,
+    recurrenceEndDate: defaults.recurrenceEndDate || '',
     subtasks: defaults.subtasks ? [...defaults.subtasks] : [],
   };
 
@@ -177,6 +182,52 @@ export function openTaskModal(existingTask = null, defaults = {}) {
     placeholder: 'Minutes logged',
   });
 
+  const recurrenceSelect = el('select', { id: 'task-recurrence-input', className: 'form-select' }, [
+    el('option', { value: 'none', textContent: 'Does not repeat', selected: !task.recurrence || task.recurrence === 'none' }),
+    el('option', { value: 'daily', textContent: 'Daily', selected: task.recurrence === 'daily' }),
+    el('option', { value: 'weekdays', textContent: 'Every Weekday (Mon–Fri)', selected: task.recurrence === 'weekdays' }),
+    el('option', { value: 'weekly', textContent: 'Weekly', selected: task.recurrence === 'weekly' }),
+    el('option', { value: 'monthly', textContent: 'Monthly', selected: task.recurrence === 'monthly' }),
+    el('option', { value: 'custom_days', textContent: 'Custom Interval (Days)', selected: task.recurrence === 'custom_days' }),
+  ]);
+
+  const recurrenceIntervalInput = el('input', {
+    type: 'number',
+    id: 'task-recurrence-interval',
+    className: 'form-input',
+    min: '1',
+    max: '365',
+    value: String(task.recurrenceInterval || 1),
+  });
+
+  const recurrenceEndInput = el('input', {
+    type: 'date',
+    id: 'task-recurrence-end',
+    className: 'form-input',
+    value: task.recurrenceEndDate || '',
+  });
+
+  const recurrenceIntervalField = el('div', { className: 'form-field' }, [
+    el('label', { className: 'form-label', htmlFor: 'task-recurrence-interval', textContent: 'Repeat Every (interval)' }),
+    recurrenceIntervalInput,
+  ]);
+  const recurrenceEndField = el('div', { className: 'form-field' }, [
+    el('label', { className: 'form-label', htmlFor: 'task-recurrence-end', textContent: 'Repeat Until (optional)' }),
+    recurrenceEndInput,
+  ]);
+
+  const syncRecurrenceVisibility = () => {
+    const val = recurrenceSelect.value;
+    const isRepeat = val !== 'none';
+    recurrenceIntervalField.hidden = !isRepeat || val === 'weekdays';
+    recurrenceEndField.hidden = !isRepeat;
+    if (isRepeat && !dueDateInput.value) {
+      dueDateInput.value = toISODate();
+    }
+  };
+  recurrenceSelect.addEventListener('change', syncRecurrenceVisibility);
+  syncRecurrenceVisibility();
+
   const subtasksListEl = el('div');
   const newSubtaskInput = el('input', {
     type: 'text',
@@ -265,6 +316,9 @@ export function openTaskModal(existingTask = null, defaults = {}) {
         tags,
         estimatedMinutes: Math.max(0, Number(estInput.value) || 0),
         actualMinutes: Math.max(0, Number(actualInput.value) || 0),
+        recurrence: recurrenceSelect.value,
+        recurrenceInterval: Math.max(1, Number(recurrenceIntervalInput.value) || 1),
+        recurrenceEndDate: recurrenceSelect.value === 'none' ? '' : recurrenceEndInput.value,
         subtasks: subtasksDraft.filter((s) => s.title.trim()),
       };
 
@@ -327,6 +381,12 @@ export function openTaskModal(existingTask = null, defaults = {}) {
       el('label', { className: 'form-label', htmlFor: 'task-actual-input', textContent: 'Actual Duration (min)' }),
       actualInput,
     ]),
+    el('div', { className: 'form-field' }, [
+      el('label', { className: 'form-label', htmlFor: 'task-recurrence-input', textContent: 'Repeat Schedule' }),
+      recurrenceSelect,
+    ]),
+    recurrenceIntervalField,
+    recurrenceEndField,
     el('div', { className: 'form-field full' }, [
       el('label', { className: 'form-label', textContent: 'Subtasks' }),
       subtasksListEl,
@@ -480,6 +540,16 @@ export function createTaskRow(task, options = {}) {
     metaParts.push(el('span', { textContent: durText }));
   }
 
+  if (task.recurrence && task.recurrence !== 'none') {
+    metaParts.push(el('span', { className: 'meta-sep', textContent: '·', ariaHidden: 'true' }));
+    metaParts.push(
+      el('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } }, [
+        icon('repeat', 12),
+        el('span', { textContent: recurrenceLabel(task.recurrence, task.recurrenceInterval) }),
+      ])
+    );
+  }
+
   if (task.tags && task.tags.length > 0) {
     metaParts.push(el('span', { className: 'meta-sep', textContent: '·', ariaHidden: 'true' }));
     metaParts.push(el('span', { textContent: task.tags.map((t) => `#${t}`).join(' ') }));
@@ -568,7 +638,6 @@ export function createTaskRow(task, options = {}) {
           ariaLabel: `Archive ${task.title}`,
           onClick: () => {
             archiveTask(task.id);
-            showToast('Task moved to archive.', 'info');
           },
         },
         [icon('archive', 14)]
@@ -587,13 +656,12 @@ export function createTaskRow(task, options = {}) {
         onClick: async () => {
           const ok = await showConfirmDialog({
             title: 'Delete Task',
-            message: `Permanently delete "${task.title}"? This action cannot be undone.`,
+            message: `Permanently delete "${task.title}"? You can also undo right after deleting.`,
             confirmLabel: 'Delete Task',
           });
           if (ok) {
             selectedTaskIds.delete(task.id);
             deleteTask(task.id);
-            showToast('Task deleted.', 'info');
           }
         },
       },
@@ -908,28 +976,44 @@ export function renderMyTasksView(container) {
               ? 'Create your first task with priorities, due dates, subtasks, and project tags.'
               : 'Try clearing or adjusting your active search and filter criteria.',
         }),
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'btn btn-primary',
-            onClick: () => {
-              if (nonArchived.length === 0) {
-                openTaskModal();
-              } else {
-                filterState.search = '';
-                filterState.status = 'all';
-                filterState.priority = 'all';
-                filterState.projectId = 'all';
-                renderMyTasksView(container);
-              }
+        el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', justifyContent: 'center' } }, [
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-primary',
+              onClick: () => {
+                if (nonArchived.length === 0) {
+                  openTaskModal();
+                } else {
+                  filterState.search = '';
+                  filterState.status = 'all';
+                  filterState.priority = 'all';
+                  filterState.projectId = 'all';
+                  renderMyTasksView(container);
+                }
+              },
             },
-          },
-          [
-            icon(nonArchived.length === 0 ? 'plus' : 'rotate-ccw', 15),
-            el('span', { textContent: nonArchived.length === 0 ? 'Create First Task' : 'Reset Filters' }),
-          ]
-        ),
+            [
+              icon(nonArchived.length === 0 ? 'plus' : 'rotate-ccw', 15),
+              el('span', { textContent: nonArchived.length === 0 ? 'Create First Task' : 'Reset Filters' }),
+            ]
+          ),
+          nonArchived.length === 0
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-secondary',
+                  onClick: () => {
+                    loadSampleWorkspace();
+                    showToast('Sample workspace loaded.', 'success');
+                  },
+                },
+                [icon('sparkles', 15), el('span', { textContent: 'Load Sample Workspace' })]
+              )
+            : null,
+        ]),
       ])
     );
   } else {
@@ -1050,15 +1134,31 @@ export function renderTodayView(container) {
           className: 'empty-desc',
           textContent: 'Add a task scheduled for today or review your upcoming deadlines.',
         }),
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'btn btn-primary btn-sm',
-            onClick: () => openTaskModal(null, { dueDate: today }),
-          },
-          [icon('plus', 14), el('span', { textContent: 'Schedule Task Today' })]
-        ),
+        el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', justifyContent: 'center' } }, [
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-primary btn-sm',
+              onClick: () => openTaskModal(null, { dueDate: today }),
+            },
+            [icon('plus', 14), el('span', { textContent: 'Schedule Task Today' })]
+          ),
+          active.length === 0
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-secondary btn-sm',
+                  onClick: () => {
+                    loadSampleWorkspace();
+                    showToast('Sample workspace loaded.', 'success');
+                  },
+                },
+                [icon('sparkles', 14), el('span', { textContent: 'Load Sample Workspace' })]
+              )
+            : null,
+        ]),
       ])
     );
   } else {
@@ -1336,6 +1436,12 @@ export function renderKanbanView(container) {
                       className: overdue ? 'text-danger' : '',
                       textContent: formatDisplayDate(task.dueDate),
                     })
+                  : null,
+                task.recurrence && task.recurrence !== 'none'
+                  ? el('span', { className: 'meta-sep', textContent: '·', ariaHidden: 'true' })
+                  : null,
+                task.recurrence && task.recurrence !== 'none'
+                  ? el('span', { textContent: recurrenceLabel(task.recurrence, task.recurrenceInterval) })
                   : null,
               ]),
               el('div', { className: 'kanban-card-actions' }, [

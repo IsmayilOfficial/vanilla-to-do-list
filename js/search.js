@@ -1,9 +1,18 @@
-import { getState } from './state.js';
+import {
+  canRedo,
+  canUndo,
+  clearSampleWorkspace,
+  getState,
+  hasSampleData,
+  loadSampleWorkspace,
+  redoLastAction,
+  undoLastAction,
+} from './state.js';
 import { navigateTo } from './router.js';
 import { openTaskModal } from './tasks.js';
 import { openProjectModal } from './projects.js';
 import { openGoalModal } from './goals.js';
-import { el, icon, refreshIcons } from './utils.js';
+import { el, icon, refreshIcons, showToast } from './utils.js';
 
 export function openCommandPalette({ onThemeChange } = {}) {
   const root = document.getElementById('palette-root');
@@ -47,6 +56,43 @@ export function openCommandPalette({ onThemeChange } = {}) {
         iconName: 'target',
         run: () => openGoalModal(),
       },
+      ...(canUndo()
+        ? [
+            {
+              kind: 'Action',
+              title: 'Undo Last Action',
+              meta: 'Shortcut: Cmd/Ctrl + Z',
+              iconName: 'undo-2',
+              run: () => undoLastAction(),
+            },
+          ]
+        : []),
+      ...(canRedo()
+        ? [
+            {
+              kind: 'Action',
+              title: 'Redo Undone Action',
+              meta: 'Shortcut: Cmd/Ctrl + Shift + Z',
+              iconName: 'redo-2',
+              run: () => redoLastAction(),
+            },
+          ]
+        : []),
+      {
+        kind: 'Action',
+        title: hasSampleData() ? 'Clear Sample Workspace Data' : 'Load Sample Workspace Data',
+        meta: 'Sample toggle',
+        iconName: 'sparkles',
+        run: () => {
+          if (hasSampleData()) {
+            const count = clearSampleWorkspace();
+            showToast(`Removed ${count} sample item${count === 1 ? '' : 's'}.`, 'info');
+          } else {
+            loadSampleWorkspace();
+            showToast('Sample workspace loaded.', 'success');
+          }
+        },
+      },
       {
         kind: 'Navigate',
         title: 'Go to Overview',
@@ -77,8 +123,8 @@ export function openCommandPalette({ onThemeChange } = {}) {
       },
       {
         kind: 'Navigate',
-        title: 'Go to Calendar',
-        meta: 'Month / Week / Day',
+        title: 'Open Calendar Time-Blocking',
+        meta: 'Week / Day / Month',
         iconName: 'calendar-days',
         run: () => navigateTo('calendar'),
       },

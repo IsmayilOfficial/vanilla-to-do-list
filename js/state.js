@@ -1,23 +1,91 @@
 import {
   clearAppStorage,
   createDefaultState,
+  loadStateFromIndexedDB,
   loadStateFromStorage,
   normalizeGoal,
   normalizeProject,
   normalizeTask,
+  saveStateToIndexedDB,
   saveStateToStorage,
   validateAndNormalizeState,
 } from './storage.js';
-import { addDaysISO, generateId, showToast, toISODate } from './utils.js';
+import {
+  addDaysISO,
+  computeNextOccurrenceDate,
+  formatDisplayDate,
+  generateId,
+  showToast,
+  toISODate,
+} from './utils.js';
 
 let appState = createDefaultState();
 const listeners = new Set();
 
+const MAX_UNDO_STEPS = 25;
+const undoStack = [];
+const redoStack = [];
+
+function cloneState(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function pushUndoSnapshot(label) {
+  undoStack.push({ label, snapshot: cloneState(appState) });
+  if (undoStack.length > MAX_UNDO_STEPS) {
+    undoStack.shift();
+  }
+  redoStack.length = 0;
+}
+
+export function canUndo() {
+  return undoStack.length > 0;
+}
+
+export function canRedo() {
+  return redoStack.length > 0;
+}
+
+export function undoLastAction() {
+  if (undoStack.length === 0) return false;
+  const entry = undoStack.pop();
+  redoStack.push({ label: entry.label, snapshot: cloneState(appState) });
+  appState = validateAndNormalizeState(entry.snapshot);
+  saveStateToStorage(appState);
+  notifyListeners();
+  showToast(`Undid: ${entry.label}`, 'info', 3000, {
+    label: 'Redo',
+    onClick: () => redoLastAction(),
+  });
+  return true;
+}
+
+export function redoLastAction() {
+  if (redoStack.length === 0) return false;
+  const entry = redoStack.pop();
+  undoStack.push({ label: entry.label, snapshot: cloneState(appState) });
+  appState = validateAndNormalizeState(entry.snapshot);
+  saveStateToStorage(appState);
+  notifyListeners();
+  showToast(`Redid: ${entry.label}`, 'info', 2500);
+  return true;
+}
+
+function notifyListeners() {
+  for (const fn of listeners) {
+    try {
+      fn(appState);
+    } catch (err) {
+      console.error('State subscriber error:', err);
+    }
+  }
+}
+
 export function initState() {
-  const { state, migratedCount, error } = loadStateFromStorage();
+  const { state, migratedCount, error, hadLocalData } = loadStateFromStorage();
   appState = state;
   if (error) {
-    showToast('Local storage is unavailable. Changes will stay in memory.', 'warning');
+    showToast('Local storage is unavailable. Using IndexedDB / memory.', 'warning');
   } else if (migratedCount > 0) {
     showToast(
       `Imported ${migratedCount} task${migratedCount === 1 ? '' : 's'} from your previous Todo List.`,
@@ -25,7 +93,34 @@ export function initState() {
       5000
     );
   }
+
+  // Reconcile asynchronously with IndexedDB
+  hydrateFromIndexedDB(hadLocalData);
   return appState;
+}
+
+async function hydrateFromIndexedDB(hadLocalData) {
+  const idbState = await loadStateFromIndexedDB();
+  if (!idbState) {
+    await saveStateToIndexedDB(appState);
+    return;
+  }
+
+  const idbUpdated = Date.parse(idbState.meta?.updatedAt || '') || 0;
+  const localUpdated = Date.parse(appState.meta?.updatedAt || '') || 0;
+  const idbHasMoreData =
+    !hadLocalData &&
+    (idbState.tasks.length > 0 || idbState.projects.length > 0 || idbState.goals.length > 0);
+
+  if (idbHasMoreData || idbUpdated > localUpdated + 500) {
+    appState = idbState;
+    try {
+      localStorage.setItem('taskflow_nexus_v1', JSON.stringify(appState));
+    } catch {
+      // ignore
+    }
+    notifyListeners();
+  }
 }
 
 export function getState() {
@@ -48,40 +143,109 @@ function commit(activityText = null) {
       appState.activities = appState.activities.slice(0, 80);
     }
   }
-  const res = saveStateToStorage(appState);
-  if (!res.ok) {
-    showToast('Unable to save changes to localStorage.', 'error');
+  saveStateToStorage(appState);
+  notifyListeners();
+}
+
+/* Recurrence Engine */
+function maybeSpawnNextRecurrence(completedTask) {
+  if (!completedTask || !completedTask.recurrence || completedTask.recurrence === 'none') {
+    return null;
   }
-  for (const fn of listeners) {
-    try {
-      fn(appState);
-    } catch (err) {
-      console.error('State subscriber error:', err);
-    }
+  if (completedTask.spawnedNextId) {
+    const alreadyExists = appState.tasks.some((t) => t.id === completedTask.spawnedNextId);
+    if (alreadyExists) return null;
   }
+
+  const baseDate = completedTask.dueDate || toISODate();
+  const nextDate = computeNextOccurrenceDate(
+    baseDate,
+    completedTask.recurrence,
+    completedTask.recurrenceInterval
+  );
+  if (!nextDate) return null;
+  if (completedTask.recurrenceEndDate && nextDate > completedTask.recurrenceEndDate) {
+    return null;
+  }
+
+  const nextTask = normalizeTask({
+    title: completedTask.title,
+    description: completedTask.description,
+    priority: completedTask.priority,
+    status: 'todo',
+    category: completedTask.category,
+    projectId: completedTask.projectId,
+    goalId: completedTask.goalId,
+    dueDate: nextDate,
+    dueTime: completedTask.dueTime,
+    tags: [...(completedTask.tags || [])],
+    estimatedMinutes: completedTask.estimatedMinutes,
+    actualMinutes: 0,
+    subtasks: (completedTask.subtasks || []).map((s) => ({
+      id: generateId('sub'),
+      title: s.title,
+      completed: false,
+    })),
+    recurrence: completedTask.recurrence,
+    recurrenceInterval: completedTask.recurrenceInterval,
+    recurrenceEndDate: completedTask.recurrenceEndDate,
+    recurrenceSeriesId: completedTask.recurrenceSeriesId || completedTask.id,
+    isSample: completedTask.isSample,
+  });
+
+  completedTask.spawnedNextId = nextTask.id;
+  appState.tasks.unshift(nextTask);
+  return nextTask;
 }
 
 /* Task Mutations */
 export function addTask(input) {
-  const task = normalizeTask(input);
-  if (!task.title) return null;
-  appState.tasks.unshift(task);
-  commit(`Created task "${task.title}"`);
-  return task;
+  const normalized = normalizeTask(input);
+  if (!normalized.title) return null;
+  pushUndoSnapshot(`Create "${normalized.title}"`);
+  appState.tasks.unshift(normalized);
+  commit(`Created task "${normalized.title}"`);
+  return normalized;
 }
 
-export function updateTask(id, patch) {
+export function updateTask(id, patch, options = {}) {
   const idx = appState.tasks.findIndex((t) => t.id === id);
   if (idx === -1) return null;
   const prev = appState.tasks[idx];
+  if (!options.skipUndo) {
+    pushUndoSnapshot(`Update "${prev.title}"`);
+  }
+
   const merged = normalizeTask({ ...prev, ...patch, id: prev.id, createdAt: prev.createdAt });
-  if (patch.status === 'completed' && prev.status !== 'completed') {
+  const transitionedToDone = patch.status === 'completed' && prev.status !== 'completed';
+  if (transitionedToDone) {
     merged.completedAt = new Date().toISOString();
   } else if (patch.status && patch.status !== 'completed') {
     merged.completedAt = null;
   }
+
   appState.tasks[idx] = merged;
-  commit(`Updated task "${merged.title}"`);
+
+  let nextOccurrence = null;
+  if (transitionedToDone) {
+    nextOccurrence = maybeSpawnNextRecurrence(merged);
+  }
+
+  if (nextOccurrence) {
+    commit(
+      `Completed "${merged.title}" & scheduled next occurrence for ${formatDisplayDate(nextOccurrence.dueDate)}`
+    );
+    if (!options.silentToast) {
+      showToast(
+        `Completed! Next occurrence scheduled for ${formatDisplayDate(nextOccurrence.dueDate)}.`,
+        'success',
+        4200,
+        { label: 'Undo', onClick: () => undoLastAction() }
+      );
+    }
+  } else {
+    commit(`Updated task "${merged.title}"`);
+  }
   return merged;
 }
 
@@ -99,12 +263,14 @@ export function toggleTaskComplete(id) {
 export function duplicateTask(id) {
   const orig = appState.tasks.find((t) => t.id === id);
   if (!orig) return null;
+  pushUndoSnapshot(`Duplicate "${orig.title}"`);
   const copy = normalizeTask({
     ...orig,
     id: generateId('tsk'),
     title: `${orig.title} (Copy)`,
-    status: orig.status === 'archived' ? 'todo' : orig.status === 'completed' ? 'todo' : orig.status,
+    status: orig.status === 'archived' || orig.status === 'completed' ? 'todo' : orig.status,
     completedAt: null,
+    spawnedNextId: '',
     createdAt: new Date().toISOString(),
     subtasks: orig.subtasks.map((s) => ({ ...s, id: generateId('sub'), completed: false })),
   });
@@ -114,7 +280,14 @@ export function duplicateTask(id) {
 }
 
 export function archiveTask(id) {
-  return updateTask(id, { status: 'archived' });
+  const task = appState.tasks.find((t) => t.id === id);
+  if (!task) return null;
+  const updated = updateTask(id, { status: 'archived' }, { silentToast: true });
+  showToast(`Archived "${task.title}".`, 'info', 4000, {
+    label: 'Undo',
+    onClick: () => undoLastAction(),
+  });
+  return updated;
 }
 
 export function restoreTask(id) {
@@ -124,14 +297,21 @@ export function restoreTask(id) {
 export function deleteTask(id) {
   const idx = appState.tasks.findIndex((t) => t.id === id);
   if (idx === -1) return false;
-  const [removed] = appState.tasks.splice(idx, 1);
+  const removed = appState.tasks[idx];
+  pushUndoSnapshot(`Delete "${removed.title}"`);
+  appState.tasks.splice(idx, 1);
   commit(`Deleted task "${removed.title}"`);
+  showToast(`Deleted "${removed.title}".`, 'info', 4500, {
+    label: 'Undo',
+    onClick: () => undoLastAction(),
+  });
   return true;
 }
 
 export function bulkUpdateTasks(ids, action) {
   const idSet = new Set(ids);
   if (idSet.size === 0) return 0;
+  pushUndoSnapshot(`Bulk ${action} (${idSet.size} tasks)`);
   let count = 0;
   const now = new Date().toISOString();
 
@@ -143,17 +323,24 @@ export function bulkUpdateTasks(ids, action) {
     return count;
   }
 
+  const newlyCompletedRecurring = [];
   appState.tasks = appState.tasks.map((t) => {
     if (!idSet.has(t.id)) return t;
     count += 1;
     if (action === 'complete') {
-      return { ...t, status: 'completed', completedAt: t.completedAt || now };
+      const updated = { ...t, status: 'completed', completedAt: t.completedAt || now };
+      if (t.status !== 'completed' && updated.recurrence && updated.recurrence !== 'none') {
+        newlyCompletedRecurring.push(updated);
+      }
+      return updated;
     }
     if (action === 'archive') {
       return { ...t, status: 'archived' };
     }
     return t;
   });
+
+  newlyCompletedRecurring.forEach((t) => maybeSpawnNextRecurrence(t));
 
   if (count > 0) {
     const verb = action === 'complete' ? 'Completed' : 'Archived';
@@ -175,6 +362,7 @@ export function toggleSubtask(taskId, subtaskId) {
 export function addProject(input) {
   const project = normalizeProject(input);
   if (!project.name) return null;
+  pushUndoSnapshot(`Create project "${project.name}"`);
   appState.projects.unshift(project);
   commit(`Created project "${project.name}"`);
   return project;
@@ -184,6 +372,7 @@ export function updateProject(id, patch) {
   const idx = appState.projects.findIndex((p) => p.id === id);
   if (idx === -1) return null;
   const prev = appState.projects[idx];
+  pushUndoSnapshot(`Update project "${prev.name}"`);
   const next = normalizeProject({ ...prev, ...patch, id: prev.id, createdAt: prev.createdAt });
   appState.projects[idx] = next;
   commit(`Updated project "${next.name}"`);
@@ -193,9 +382,15 @@ export function updateProject(id, patch) {
 export function deleteProject(id) {
   const idx = appState.projects.findIndex((p) => p.id === id);
   if (idx === -1) return false;
-  const [removed] = appState.projects.splice(idx, 1);
+  const removed = appState.projects[idx];
+  pushUndoSnapshot(`Delete project "${removed.name}"`);
+  appState.projects.splice(idx, 1);
   appState.tasks = appState.tasks.map((t) => (t.projectId === id ? { ...t, projectId: '' } : t));
   commit(`Deleted project "${removed.name}"`);
+  showToast(`Deleted project "${removed.name}".`, 'info', 4200, {
+    label: 'Undo',
+    onClick: () => undoLastAction(),
+  });
   return true;
 }
 
@@ -203,6 +398,7 @@ export function deleteProject(id) {
 export function addGoal(input) {
   const goal = normalizeGoal(input);
   if (!goal.title) return null;
+  pushUndoSnapshot(`Create goal "${goal.title}"`);
   appState.goals.unshift(goal);
   commit(`Created goal "${goal.title}"`);
   return goal;
@@ -212,6 +408,7 @@ export function updateGoal(id, patch) {
   const idx = appState.goals.findIndex((g) => g.id === id);
   if (idx === -1) return null;
   const prev = appState.goals[idx];
+  pushUndoSnapshot(`Update goal "${prev.title}"`);
   const next = normalizeGoal({ ...prev, ...patch, id: prev.id, createdAt: prev.createdAt });
   if (patch.status === 'completed' && prev.status !== 'completed') {
     next.completedAt = new Date().toISOString();
@@ -250,9 +447,15 @@ export function toggleGoalMilestone(goalId, milestoneId) {
 export function deleteGoal(id) {
   const idx = appState.goals.findIndex((g) => g.id === id);
   if (idx === -1) return false;
-  const [removed] = appState.goals.splice(idx, 1);
+  const removed = appState.goals[idx];
+  pushUndoSnapshot(`Delete goal "${removed.title}"`);
+  appState.goals.splice(idx, 1);
   appState.tasks = appState.tasks.map((t) => (t.goalId === id ? { ...t, goalId: '' } : t));
   commit(`Deleted goal "${removed.title}"`);
+  showToast(`Deleted goal "${removed.title}".`, 'info', 4200, {
+    label: 'Undo',
+    onClick: () => undoLastAction(),
+  });
   return true;
 }
 
@@ -299,7 +502,7 @@ export function pushNotification({ type = 'info', title, message, route = 'overv
     appState.notifications = appState.notifications.slice(0, 80);
   }
   saveStateToStorage(appState);
-  for (const fn of listeners) fn(appState);
+  notifyListeners();
   return item;
 }
 
@@ -342,6 +545,7 @@ export function importWorkspaceJSON(jsonString) {
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.tasks)) {
     return { ok: false, error: 'Backup does not match Taskflow Nexus schema.' };
   }
+  pushUndoSnapshot('Import JSON backup');
   const normalized = validateAndNormalizeState(parsed);
   normalized.meta.migratedLegacyTodos = appState.meta.migratedLegacyTodos;
   normalized.meta.migratedLegacyCount = appState.meta.migratedLegacyCount;
@@ -352,6 +556,7 @@ export function importWorkspaceJSON(jsonString) {
 
 export function clearAllWorkspaceData() {
   const preservedSettings = { ...appState.settings };
+  pushUndoSnapshot('Clear workspace data');
   clearAppStorage();
   appState = createDefaultState();
   appState.settings = preservedSettings;
@@ -359,7 +564,30 @@ export function clearAllWorkspaceData() {
   commit('Cleared all workspace data');
 }
 
+/* Sample Workspace Toggle */
+export function hasSampleData() {
+  return (
+    appState.tasks.some((t) => t.isSample) ||
+    appState.projects.some((p) => p.isSample) ||
+    appState.goals.some((g) => g.isSample)
+  );
+}
+
+export function clearSampleWorkspace() {
+  if (!hasSampleData()) return 0;
+  pushUndoSnapshot('Clear sample workspace');
+  const before = appState.tasks.length + appState.projects.length + appState.goals.length;
+  appState.tasks = appState.tasks.filter((t) => !t.isSample);
+  appState.projects = appState.projects.filter((p) => !p.isSample);
+  appState.goals = appState.goals.filter((g) => !g.isSample);
+  const removed = before - (appState.tasks.length + appState.projects.length + appState.goals.length);
+  commit('Removed sample workspace items');
+  return removed;
+}
+
 export function loadSampleWorkspace() {
+  if (hasSampleData()) return false;
+  pushUndoSnapshot('Load sample workspace');
   const today = toISODate();
   const prj1 = normalizeProject({
     name: 'Product Launch Q4',
@@ -368,6 +596,7 @@ export function loadSampleWorkspace() {
     startDate: addDaysISO(today, -10),
     deadline: addDaysISO(today, 14),
     status: 'active',
+    isSample: true,
   });
   const prj2 = normalizeProject({
     name: 'Personal Learning',
@@ -376,6 +605,7 @@ export function loadSampleWorkspace() {
     startDate: addDaysISO(today, -5),
     deadline: addDaysISO(today, 25),
     status: 'active',
+    isSample: true,
   });
 
   const gol1 = normalizeGoal({
@@ -387,11 +617,12 @@ export function loadSampleWorkspace() {
       { title: 'Complete QA verification', completed: false },
       { title: 'Publish release notes', completed: false },
     ],
+    isSample: true,
   });
 
   const sampleTasks = [
     normalizeTask({
-      title: 'Review API security & validation rules',
+      title: 'Deep work: API validation & security review',
       description: 'Audit input sanitization and edge cases across endpoints.',
       priority: 'urgent',
       status: 'in_progress',
@@ -399,13 +630,29 @@ export function loadSampleWorkspace() {
       projectId: prj1.id,
       goalId: gol1.id,
       dueDate: today,
-      dueTime: '16:00',
+      dueTime: '09:00',
       tags: ['security', 'release'],
-      estimatedMinutes: 60,
+      estimatedMinutes: 90,
+      isSample: true,
       subtasks: [
         { title: 'Verify schema bounds', completed: true },
         { title: 'Test empty state fallbacks', completed: false },
       ],
+    }),
+    normalizeTask({
+      title: 'Daily standup & priority triage',
+      description: 'Review blockers and align schedule for today.',
+      priority: 'medium',
+      status: 'todo',
+      category: 'Team',
+      projectId: prj1.id,
+      dueDate: today,
+      dueTime: '11:00',
+      tags: ['ritual'],
+      estimatedMinutes: 30,
+      recurrence: 'weekdays',
+      recurrenceInterval: 1,
+      isSample: true,
     }),
     normalizeTask({
       title: 'Finalize onboarding UX copy',
@@ -416,30 +663,38 @@ export function loadSampleWorkspace() {
       projectId: prj1.id,
       goalId: gol1.id,
       dueDate: addDaysISO(today, 1),
+      dueTime: '14:00',
       tags: ['ux', 'copy'],
-      estimatedMinutes: 45,
+      estimatedMinutes: 60,
+      isSample: true,
     }),
     normalizeTask({
-      title: 'Read distributed caching chapter',
+      title: 'Weekly distributed systems study session',
       description: 'Take notes on write-through vs write-behind strategies.',
       priority: 'medium',
       status: 'todo',
       category: 'Study',
       projectId: prj2.id,
-      dueDate: addDaysISO(today, 3),
+      dueDate: addDaysISO(today, 2),
+      dueTime: '16:00',
       tags: ['reading'],
-      estimatedMinutes: 50,
+      estimatedMinutes: 60,
+      recurrence: 'weekly',
+      recurrenceInterval: 1,
+      isSample: true,
     }),
     normalizeTask({
-      title: 'Set up automated backup script',
+      title: 'Set up automated backup verification',
       priority: 'low',
       status: 'completed',
       category: 'Operations',
       projectId: prj1.id,
       dueDate: addDaysISO(today, -1),
+      dueTime: '15:00',
       completedAt: new Date(Date.now() - 86400000).toISOString(),
       estimatedMinutes: 30,
       actualMinutes: 25,
+      isSample: true,
     }),
   ];
 
@@ -447,4 +702,5 @@ export function loadSampleWorkspace() {
   appState.goals = [gol1, ...appState.goals];
   appState.tasks = [...sampleTasks, ...appState.tasks];
   commit('Loaded sample workspace data');
+  return true;
 }

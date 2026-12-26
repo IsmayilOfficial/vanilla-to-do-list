@@ -1,4 +1,4 @@
-import { addProject, deleteProject, getState, updateProject } from './state.js';
+import { addProject, deleteProject, getState, loadSampleWorkspace, updateProject } from './state.js';
 import { createTaskRow, openTaskModal } from './tasks.js';
 import {
   el,
@@ -262,15 +262,29 @@ export function renderProjectsView(container) {
             className: 'empty-desc',
             textContent: 'Group related tasks into projects to monitor progress and deadlines.',
           }),
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'btn btn-primary',
-              onClick: () => openProjectModal(),
-            },
-            [icon('plus', 15), el('span', { textContent: 'Create First Project' })]
-          ),
+          el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', justifyContent: 'center' } }, [
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-primary',
+                onClick: () => openProjectModal(),
+              },
+              [icon('plus', 15), el('span', { textContent: 'Create First Project' })]
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-secondary',
+                onClick: () => {
+                  loadSampleWorkspace();
+                  showToast('Sample workspace loaded.', 'success');
+                },
+              },
+              [icon('sparkles', 15), el('span', { textContent: 'Load Sample Workspace' })]
+            ),
+          ]),
         ]),
       ])
     );
