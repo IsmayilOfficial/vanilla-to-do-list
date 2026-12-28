@@ -1,17 +1,24 @@
 import {
+  addSmartView,
   addTask,
   archiveTask,
   bulkUpdateTasks,
+  deleteSmartView,
   deleteTask,
   duplicateTask,
   getState,
   loadSampleWorkspace,
+  matchesSmartView,
   restoreTask,
+  setKanbanWipLimit,
+  toggleSubtask,
   toggleTaskComplete,
+  updateSmartView,
   updateTask,
 } from './state.js';
 import { navigateTo } from './router.js';
 import { createQuickCaptureBar } from './nlp.js';
+import { downloadTextFile, exportTodayCSVFilename, generateTasksCSV } from './exports.js';
 import {
   addDaysISO,
   el,
@@ -38,7 +45,66 @@ const filterState = {
   upcomingRange: '7', // 7 | 30 | all
 };
 
+const kanbanFilterState = {
+  search: '',
+  priority: 'all',
+  projectId: 'all',
+  tag: 'all',
+};
+
 const selectedTaskIds = new Set();
+const expandedKanbanSubtasks = new Set();
+let inlineEditingTaskId = null;
+let focusedTaskId = null;
+
+function requestRerender() {
+  window.dispatchEvent(new CustomEvent('taskflow:rerender'));
+}
+
+function syncFocusHighlights() {
+  const rows = document.querySelectorAll('#view-container .task-row[data-task-id]');
+  rows.forEach((row) => {
+    row.classList.toggle('is-key-focused', row.dataset.taskId === focusedTaskId);
+  });
+}
+
+export function handleTaskListKeyShortcut(rawKey) {
+  const key = String(rawKey || '').toLowerCase();
+  const rows = [...document.querySelectorAll('#view-container .task-row[data-task-id]')];
+  if (rows.length === 0) return false;
+
+  const ids = rows.map((r) => r.dataset.taskId).filter(Boolean);
+  if (key === 'j' || key === 'arrowdown') {
+    const idx = focusedTaskId ? ids.indexOf(focusedTaskId) : -1;
+    const nextIdx = idx < ids.length - 1 ? idx + 1 : 0;
+    focusedTaskId = ids[nextIdx];
+    syncFocusHighlights();
+    rows[nextIdx]?.scrollIntoView({ block: 'nearest' });
+    return true;
+  }
+
+  if (key === 'k' || key === 'arrowup') {
+    const idx = focusedTaskId ? ids.indexOf(focusedTaskId) : -1;
+    const prevIdx = idx > 0 ? idx - 1 : ids.length - 1;
+    focusedTaskId = ids[prevIdx];
+    syncFocusHighlights();
+    rows[prevIdx]?.scrollIntoView({ block: 'nearest' });
+    return true;
+  }
+
+  if (key === 'x' && focusedTaskId && ids.includes(focusedTaskId)) {
+    toggleTaskComplete(focusedTaskId);
+    return true;
+  }
+
+  if (key === 'e' && focusedTaskId && ids.includes(focusedTaskId)) {
+    inlineEditingTaskId = focusedTaskId;
+    requestRerender();
+    return true;
+  }
+
+  return false;
+}
 
 export function openTaskModal(existingTask = null, defaults = {}) {
   const modalRoot = document.getElementById('modal-root');
@@ -483,6 +549,111 @@ export function createTaskRow(task, options = {}) {
   const overdue = isTaskOverdue(task);
   const isCompleted = task.status === 'completed';
 
+  if (inlineEditingTaskId === task.id && !isArchive) {
+    const titleInput = el('input', {
+      type: 'text',
+      className: 'form-input',
+      value: task.title,
+      ariaLabel: 'Edit task title',
+      required: true,
+      maxLength: 240,
+      style: { flex: '1', minWidth: '180px' },
+    });
+    const prioritySelect = el(
+      'select',
+      { className: 'form-select', ariaLabel: 'Edit priority', style: { width: 'auto' } },
+      ['low', 'medium', 'high', 'urgent'].map((p) =>
+        el('option', { value: p, textContent: priorityLabel(p), selected: task.priority === p })
+      )
+    );
+    const dateInput = el('input', {
+      type: 'date',
+      className: 'form-input',
+      value: task.dueDate || '',
+      ariaLabel: 'Edit due date',
+      style: { width: '146px' },
+    });
+    const projectSelect = el(
+      'select',
+      { className: 'form-select', ariaLabel: 'Edit project', style: { width: 'auto', maxWidth: '170px' } },
+      [
+        el('option', { value: '', textContent: 'No Project', selected: !task.projectId }),
+        ...state.projects.map((p) =>
+          el('option', { value: p.id, textContent: p.name, selected: task.projectId === p.id })
+        ),
+      ]
+    );
+
+    const cancelInline = () => {
+      inlineEditingTaskId = null;
+      requestRerender();
+    };
+
+    const form = el(
+      'form',
+      {
+        className: 'inline-edit-form',
+        onSubmit: (e) => {
+          e.preventDefault();
+          const nextTitle = titleInput.value.trim();
+          if (!nextTitle) {
+            titleInput.focus();
+            return;
+          }
+          inlineEditingTaskId = null;
+          updateTask(task.id, {
+            title: nextTitle,
+            priority: prioritySelect.value,
+            dueDate: dateInput.value,
+            projectId: projectSelect.value,
+          });
+          showToast('Task updated.', 'success');
+        },
+        onKeydown: (e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            cancelInline();
+          }
+        },
+      },
+      [
+        titleInput,
+        prioritySelect,
+        dateInput,
+        projectSelect,
+        el('div', { style: { display: 'flex', gap: '6px', marginLeft: 'auto' } }, [
+          el(
+            'button',
+            { type: 'submit', className: 'btn btn-primary btn-sm' },
+            [icon('check', 14), el('span', { textContent: 'Save' })]
+          ),
+          el(
+            'button',
+            { type: 'button', className: 'btn btn-secondary btn-sm', onClick: cancelInline },
+            [icon('x', 14), el('span', { textContent: 'Cancel' })]
+          ),
+        ]),
+      ]
+    );
+
+    requestAnimationFrame(() => {
+      if (titleInput.isConnected) {
+        titleInput.focus();
+        titleInput.select();
+      }
+    });
+
+    return el(
+      'div',
+      {
+        className: `task-row is-inline-editing ${focusedTaskId === task.id ? 'is-key-focused' : ''}`,
+        dataset: { taskId: task.id },
+      },
+      [form]
+    );
+  }
+
   const metaParts = [];
 
   metaParts.push(
@@ -610,9 +781,13 @@ export function createTaskRow(task, options = {}) {
         {
           type: 'button',
           className: 'row-action-btn',
-          title: 'Edit task',
-          ariaLabel: `Edit ${task.title}`,
-          onClick: () => openTaskModal(task),
+          title: 'Inline edit (E)',
+          ariaLabel: `Inline edit ${task.title}`,
+          onClick: () => {
+            focusedTaskId = task.id;
+            inlineEditingTaskId = task.id;
+            requestRerender();
+          },
         },
         [icon('pencil', 14)]
       ),
@@ -717,10 +892,22 @@ export function createTaskRow(task, options = {}) {
     ])
   );
 
-  return el('div', { className: `task-row ${isCompleted ? 'is-completed' : ''}` }, [
-    el('div', { className: 'task-row-left' }, leftChildren),
-    el('div', { className: 'task-actions' }, actions),
-  ]);
+  return el(
+    'div',
+    {
+      className: `task-row ${isCompleted ? 'is-completed' : ''} ${focusedTaskId === task.id ? 'is-key-focused' : ''}`,
+      dataset: { taskId: task.id },
+      onClick: (e) => {
+        if (e.target.closest('button, input, select, a')) return;
+        focusedTaskId = task.id;
+        syncFocusHighlights();
+      },
+    },
+    [
+      el('div', { className: 'task-row-left' }, leftChildren),
+      el('div', { className: 'task-actions' }, actions),
+    ]
+  );
 }
 
 function sortTasks(list, sortBy) {
@@ -780,10 +967,28 @@ export function renderMyTasksView(container) {
       el('h1', { className: 'page-title', textContent: 'My Tasks' }),
       el('p', {
         className: 'page-subtitle',
-        textContent: `${nonArchived.length} total active & completed tasks in workspace`,
+        textContent: `${nonArchived.length} total active & completed tasks · Use J/K to move, X to complete, E to inline edit`,
       }),
     ]),
     el('div', { className: 'page-actions' }, [
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-secondary btn-sm',
+          title: 'Save current filters as a pinned Smart View in the sidebar',
+          onClick: () =>
+            openSmartViewModal(null, {
+              search: filterState.search,
+              status: filterState.status,
+              priority: filterState.priority,
+              projectId: filterState.projectId,
+              tag: 'all',
+              dueScope: 'all',
+            }),
+        },
+        [icon('bookmark-plus', 15), el('span', { textContent: 'Pin Smart View' })]
+      ),
       el(
         'button',
         {
@@ -1338,18 +1543,39 @@ export function renderUpcomingView(container) {
 
 export function renderKanbanView(container) {
   const state = getState();
+  const wipLimits = state.settings.kanbanWipLimits || { todo: 0, in_progress: 3, completed: 0 };
+  const allTags = [...new Set(state.tasks.flatMap((t) => t.tags || []))].sort();
+
   const columns = [
     { key: 'todo', title: 'To Do', dotColor: 'var(--text-muted)' },
     { key: 'in_progress', title: 'In Progress', dotColor: 'var(--secondary)' },
     { key: 'completed', title: 'Completed', dotColor: 'var(--success)' },
   ];
 
+  const kQuery = kanbanFilterState.search.trim().toLowerCase();
+  const hasKanbanFilter =
+    Boolean(kQuery) ||
+    kanbanFilterState.priority !== 'all' ||
+    kanbanFilterState.projectId !== 'all' ||
+    kanbanFilterState.tag !== 'all';
+
+  const matchesKanbanFilter = (task) => {
+    if (kanbanFilterState.priority !== 'all' && task.priority !== kanbanFilterState.priority) return false;
+    if (kanbanFilterState.projectId !== 'all' && task.projectId !== kanbanFilterState.projectId) return false;
+    if (kanbanFilterState.tag !== 'all' && !(task.tags || []).includes(kanbanFilterState.tag)) return false;
+    if (kQuery) {
+      const hay = `${task.title} ${task.description} ${(task.tags || []).join(' ')}`.toLowerCase();
+      if (!hay.includes(kQuery)) return false;
+    }
+    return true;
+  };
+
   const header = el('div', { className: 'page-header' }, [
     el('div', {}, [
       el('h1', { className: 'page-title', textContent: 'Kanban Board' }),
       el('p', {
         className: 'page-subtitle',
-        textContent: 'Drag and drop cards across stages or use card stage controls',
+        textContent: 'Filter cards, check off inline subtasks, and enforce column WIP limits',
       }),
     ]),
     el('div', { className: 'page-actions' }, [
@@ -1365,40 +1591,239 @@ export function renderKanbanView(container) {
     ]),
   ]);
 
+  const kSearch = el('input', {
+    type: 'search',
+    className: 'form-input',
+    value: kanbanFilterState.search,
+    placeholder: 'Filter board cards...',
+    ariaLabel: 'Filter Kanban board',
+    style: { width: '210px' },
+    onInput: (e) => {
+      kanbanFilterState.search = e.target.value;
+      renderKanbanView(container);
+      const next = container.querySelector('input[type="search"]');
+      if (next) {
+        next.focus();
+        next.setSelectionRange(next.value.length, next.value.length);
+      }
+    },
+  });
+
+  const kPriority = el(
+    'select',
+    {
+      className: 'form-select',
+      ariaLabel: 'Filter board by priority',
+      style: { width: 'auto' },
+      onChange: (e) => {
+        kanbanFilterState.priority = e.target.value;
+        renderKanbanView(container);
+      },
+    },
+    [
+      el('option', { value: 'all', textContent: 'All Priorities', selected: kanbanFilterState.priority === 'all' }),
+      el('option', { value: 'urgent', textContent: 'Urgent', selected: kanbanFilterState.priority === 'urgent' }),
+      el('option', { value: 'high', textContent: 'High', selected: kanbanFilterState.priority === 'high' }),
+      el('option', { value: 'medium', textContent: 'Medium', selected: kanbanFilterState.priority === 'medium' }),
+      el('option', { value: 'low', textContent: 'Low', selected: kanbanFilterState.priority === 'low' }),
+    ]
+  );
+
+  const kProject = el(
+    'select',
+    {
+      className: 'form-select',
+      ariaLabel: 'Filter board by project',
+      style: { width: 'auto' },
+      onChange: (e) => {
+        kanbanFilterState.projectId = e.target.value;
+        renderKanbanView(container);
+      },
+    },
+    [
+      el('option', { value: 'all', textContent: 'All Projects', selected: kanbanFilterState.projectId === 'all' }),
+      ...state.projects.map((p) =>
+        el('option', { value: p.id, textContent: p.name, selected: kanbanFilterState.projectId === p.id })
+      ),
+    ]
+  );
+
+  const kTag = el(
+    'select',
+    {
+      className: 'form-select',
+      ariaLabel: 'Filter board by tag',
+      style: { width: 'auto' },
+      onChange: (e) => {
+        kanbanFilterState.tag = e.target.value;
+        renderKanbanView(container);
+      },
+    },
+    [
+      el('option', { value: 'all', textContent: 'All Tags', selected: kanbanFilterState.tag === 'all' }),
+      ...allTags.map((tg) =>
+        el('option', { value: tg, textContent: `#${tg}`, selected: kanbanFilterState.tag === tg })
+      ),
+    ]
+  );
+
+  const toolbar = el('div', { className: 'toolbar' }, [
+    el('div', { className: 'toolbar-group' }, [
+      el('div', { className: 'input-with-icon' }, [icon('search', 15, 'input-icon'), kSearch]),
+      kPriority,
+      kProject,
+      kTag,
+    ]),
+    hasKanbanFilter
+      ? el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost btn-sm',
+            onClick: () => {
+              kanbanFilterState.search = '';
+              kanbanFilterState.priority = 'all';
+              kanbanFilterState.projectId = 'all';
+              kanbanFilterState.tag = 'all';
+              renderKanbanView(container);
+            },
+          },
+          [icon('rotate-ccw', 14), el('span', { textContent: 'Clear Filters' })]
+        )
+      : null,
+  ]);
+
   let draggedTaskId = null;
+
+  const moveWithWipNotice = (taskId, targetColKey, targetColTitle) => {
+    const curState = getState();
+    const targetTask = curState.tasks.find((t) => t.id === taskId);
+    if (!targetTask || targetTask.status === targetColKey) return;
+    const colTotalAfter = curState.tasks.filter((t) => t.status === targetColKey).length + 1;
+    const limit = Number((curState.settings.kanbanWipLimits || {})[targetColKey]) || 0;
+    updateTask(taskId, { status: targetColKey });
+    if (limit > 0 && colTotalAfter > limit) {
+      showToast(
+        `Moved "${targetTask.title}" to ${targetColTitle} — WIP limit exceeded (${colTotalAfter}/${limit}).`,
+        'warning',
+        4200
+      );
+    } else {
+      showToast(`Moved "${targetTask.title}" to ${targetColTitle}.`, 'success');
+    }
+  };
 
   const board = el(
     'div',
     { className: 'kanban-board' },
     columns.map((col) => {
-      const colTasks = state.tasks.filter((t) => t.status === col.key);
+      const totalInCol = state.tasks.filter((t) => t.status === col.key).length;
+      const colTasks = state.tasks.filter((t) => t.status === col.key && matchesKanbanFilter(t));
+      const wipLimit = Number(wipLimits[col.key]) || 0;
+      const isOverWip = wipLimit > 0 && totalInCol > wipLimit;
+
+      const wipSelect = el(
+        'select',
+        {
+          className: 'kanban-wip-select mono',
+          title: `Set WIP limit for ${col.title}`,
+          ariaLabel: `WIP limit for ${col.title}`,
+          onChange: (e) => {
+            setKanbanWipLimit(col.key, Number(e.target.value));
+          },
+        },
+        [0, 1, 2, 3, 4, 5, 6, 8, 10, 15].map((n) =>
+          el('option', {
+            value: String(n),
+            textContent: n === 0 ? 'WIP: ∞' : `WIP: ${n}`,
+            selected: wipLimit === n,
+          })
+        )
+      );
 
       const colBody = el('div', { className: 'kanban-col-body' });
 
       if (colTasks.length === 0) {
         colBody.appendChild(
           el('div', { className: 'empty-state', style: { padding: '28px 12px' } }, [
-            el('p', { className: 'empty-desc', textContent: `No tasks in ${col.title}` }),
+            el('p', {
+              className: 'empty-desc',
+              textContent: hasKanbanFilter ? `No matching cards in ${col.title}` : `No tasks in ${col.title}`,
+            }),
           ])
         );
       } else {
         colTasks.forEach((task) => {
           const project = state.projects.find((p) => p.id === task.projectId);
           const overdue = isTaskOverdue(task);
+          const subtasks = Array.isArray(task.subtasks) ? task.subtasks : [];
+          const doneSubs = subtasks.filter((s) => s.completed).length;
+          const isSubsExpanded = expandedKanbanSubtasks.has(task.id);
 
           const moveSelect = el('select', {
             className: 'form-select',
             ariaLabel: `Move ${task.title} to stage`,
             style: { minHeight: '28px', padding: '2px 8px', fontSize: '0.75rem', width: 'auto' },
             onChange: (e) => {
-              updateTask(task.id, { status: e.target.value });
-              showToast(`Moved to ${statusLabel(e.target.value)}.`, 'info');
+              const nextCol = columns.find((c) => c.key === e.target.value);
+              moveWithWipNotice(task.id, e.target.value, nextCol ? nextCol.title : statusLabel(e.target.value));
             },
           }, [
             el('option', { value: 'todo', textContent: 'To Do', selected: task.status === 'todo' }),
             el('option', { value: 'in_progress', textContent: 'In Progress', selected: task.status === 'in_progress' }),
             el('option', { value: 'completed', textContent: 'Completed', selected: task.status === 'completed' }),
           ]);
+
+          const subtaskWidget =
+            subtasks.length > 0
+              ? el('div', { className: 'kanban-subtasks-wrap' }, [
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'kanban-subtask-toggle',
+                      ariaExpanded: String(isSubsExpanded),
+                      onClick: () => {
+                        if (isSubsExpanded) expandedKanbanSubtasks.delete(task.id);
+                        else expandedKanbanSubtasks.add(task.id);
+                        renderKanbanView(container);
+                      },
+                    },
+                    [
+                      icon(isSubsExpanded ? 'chevron-down' : 'chevron-right', 13),
+                      el('span', {
+                        className: 'mono',
+                        textContent: `${doneSubs}/${subtasks.length} subtasks`,
+                      }),
+                      el('div', { className: 'progress-track', style: { flex: '1', height: '4px' } }, [
+                        el('div', {
+                          className: 'progress-fill',
+                          style: {
+                            width: `${Math.round((doneSubs / subtasks.length) * 100)}%`,
+                            backgroundColor: doneSubs === subtasks.length ? 'var(--success)' : 'var(--primary)',
+                          },
+                        }),
+                      ]),
+                    ]
+                  ),
+                  isSubsExpanded
+                    ? el(
+                        'div',
+                        { className: 'kanban-subtask-list' },
+                        subtasks.map((sub) =>
+                          el('label', { className: `kanban-subtask-item ${sub.completed ? 'done' : ''}` }, [
+                            el('input', {
+                              type: 'checkbox',
+                              checked: sub.completed,
+                              onChange: () => toggleSubtask(task.id, sub.id),
+                            }),
+                            el('span', { textContent: sub.title }),
+                          ])
+                        )
+                      )
+                    : null,
+                ])
+              : null;
 
           const card = el(
             'div',
@@ -1452,18 +1877,37 @@ export function renderKanbanView(container) {
                   ? el('span', { textContent: recurrenceLabel(task.recurrence, task.recurrenceInterval) })
                   : null,
               ]),
+              subtaskWidget,
               el('div', { className: 'kanban-card-actions' }, [
                 moveSelect,
-                el(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'row-action-btn',
-                    ariaLabel: `Edit ${task.title}`,
-                    onClick: () => openTaskModal(task),
-                  },
-                  [icon('pencil', 13)]
-                ),
+                el('div', { style: { display: 'flex', gap: '4px' } }, [
+                  task.status !== 'completed'
+                    ? el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'row-action-btn',
+                          title: 'Start Focus Session',
+                          ariaLabel: `Start focus timer for ${task.title}`,
+                          onClick: () => {
+                            sessionStorage.setItem('taskflow_focus_task', task.id);
+                            navigateTo('focus');
+                          },
+                        },
+                        [icon('play', 13)]
+                      )
+                    : null,
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'row-action-btn',
+                      ariaLabel: `Edit ${task.title}`,
+                      onClick: () => openTaskModal(task),
+                    },
+                    [icon('pencil', 13)]
+                  ),
+                ]),
               ]),
             ]
           );
@@ -1474,7 +1918,7 @@ export function renderKanbanView(container) {
       const colEl = el(
         'section',
         {
-          className: 'kanban-col',
+          className: `kanban-col ${isOverWip ? 'is-wip-exceeded' : ''}`,
           ariaLabel: `${col.title} column`,
           onDragover: (e) => {
             e.preventDefault();
@@ -1490,15 +1934,11 @@ export function renderKanbanView(container) {
             colEl.classList.remove('drag-over');
             const id = draggedTaskId || (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '');
             if (!id) return;
-            const targetTask = getState().tasks.find((t) => t.id === id);
-            if (targetTask && targetTask.status !== col.key) {
-              updateTask(id, { status: col.key });
-              showToast(`Moved "${targetTask.title}" to ${col.title}.`, 'success');
-            }
+            moveWithWipNotice(id, col.key, col.title);
           },
         },
         [
-          el('div', { className: 'kanban-col-header' }, [
+          el('div', { className: `kanban-col-header ${isOverWip ? 'is-wip-exceeded' : ''}` }, [
             el('div', { className: 'kanban-col-title' }, [
               el('span', {
                 className: 'priority-dot',
@@ -1506,19 +1946,25 @@ export function renderKanbanView(container) {
                 ariaHidden: 'true',
               }),
               el('span', { textContent: col.title }),
-              el('span', { className: 'mono text-muted', textContent: String(colTasks.length) }),
+              el('span', {
+                className: `mono ${isOverWip ? 'text-warning' : 'text-muted'}`,
+                textContent: wipLimit > 0 ? `${totalInCol}/${wipLimit}` : String(totalInCol),
+              }),
             ]),
-            el(
-              'button',
-              {
-                type: 'button',
-                className: 'row-action-btn',
-                title: `Add task to ${col.title}`,
-                ariaLabel: `Add task to ${col.title}`,
-                onClick: () => openTaskModal(null, { status: col.key }),
-              },
-              [icon('plus', 15)]
-            ),
+            el('div', { style: { display: 'flex', alignItems: 'center', gap: '4px' } }, [
+              wipSelect,
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'row-action-btn',
+                  title: `Add task to ${col.title}`,
+                  ariaLabel: `Add task to ${col.title}`,
+                  onClick: () => openTaskModal(null, { status: col.key }),
+                },
+                [icon('plus', 15)]
+              ),
+            ]),
           ]),
           colBody,
         ]
@@ -1529,7 +1975,382 @@ export function renderKanbanView(container) {
   );
 
   container.innerHTML = '';
-  container.append(header, board);
+  container.append(header, toolbar, board);
+  refreshIcons(container);
+}
+
+export function openSmartViewModal(existingView = null, presetFilters = null) {
+  const modalRoot = document.getElementById('modal-root');
+  if (!modalRoot) return;
+  modalRoot.innerHTML = '';
+
+  const state = getState();
+  const isEdit = Boolean(existingView);
+  const f = existingView?.filters || presetFilters || {
+    search: '',
+    status: 'active',
+    priority: 'all',
+    projectId: 'all',
+    tag: 'all',
+    dueScope: 'all',
+  };
+
+  const allTags = [...new Set(state.tasks.flatMap((t) => t.tags || []))].sort();
+
+  const close = () => {
+    backdrop.remove();
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      close();
+    } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  };
+
+  const nameInput = el('input', {
+    type: 'text',
+    id: 'sv-name-input',
+    className: 'form-input',
+    value: existingView ? existingView.name : '',
+    placeholder: 'e.g., Urgent Engineering This Week',
+    required: true,
+    maxLength: 50,
+  });
+  const nameErr = el('span', { className: 'form-error', hidden: true });
+
+  const iconSelect = el(
+    'select',
+    { id: 'sv-icon-input', className: 'form-select' },
+    [
+      ['bookmark', 'Bookmark'],
+      ['flame', 'Flame / Urgent'],
+      ['repeat', 'Repeat / Ritual'],
+      ['star', 'Star / Highlight'],
+      ['zap', 'Zap / Quick Wins'],
+      ['clock', 'Clock / Due'],
+    ].map(([val, lbl]) =>
+      el('option', { value: val, textContent: lbl, selected: (existingView?.icon || 'bookmark') === val })
+    )
+  );
+
+  const statusSelect = el('select', { id: 'sv-status-input', className: 'form-select' }, [
+    el('option', { value: 'active', textContent: 'Active (To Do & In Progress)', selected: f.status === 'active' }),
+    el('option', { value: 'all', textContent: 'All Non-Archived', selected: f.status === 'all' }),
+    el('option', { value: 'todo', textContent: 'To Do', selected: f.status === 'todo' }),
+    el('option', { value: 'in_progress', textContent: 'In Progress', selected: f.status === 'in_progress' }),
+    el('option', { value: 'completed', textContent: 'Completed', selected: f.status === 'completed' }),
+  ]);
+
+  const prioritySelect = el('select', { id: 'sv-priority-input', className: 'form-select' }, [
+    el('option', { value: 'all', textContent: 'Any Priority', selected: f.priority === 'all' }),
+    el('option', { value: 'urgent_or_high', textContent: 'High or Urgent', selected: f.priority === 'urgent_or_high' }),
+    el('option', { value: 'urgent', textContent: 'Urgent Only', selected: f.priority === 'urgent' }),
+    el('option', { value: 'high', textContent: 'High Only', selected: f.priority === 'high' }),
+    el('option', { value: 'medium', textContent: 'Medium Only', selected: f.priority === 'medium' }),
+    el('option', { value: 'low', textContent: 'Low Only', selected: f.priority === 'low' }),
+  ]);
+
+  const dueScopeSelect = el('select', { id: 'sv-due-input', className: 'form-select' }, [
+    el('option', { value: 'all', textContent: 'Any Schedule', selected: f.dueScope === 'all' }),
+    el('option', { value: 'today', textContent: 'Due Today', selected: f.dueScope === 'today' }),
+    el('option', { value: 'week', textContent: 'Due Next 7 Days', selected: f.dueScope === 'week' }),
+    el('option', { value: 'overdue', textContent: 'Overdue Only', selected: f.dueScope === 'overdue' }),
+    el('option', { value: 'recurring', textContent: 'Recurring Tasks Only', selected: f.dueScope === 'recurring' }),
+  ]);
+
+  const projectSelect = el('select', { id: 'sv-project-input', className: 'form-select' }, [
+    el('option', { value: 'all', textContent: 'All Projects', selected: f.projectId === 'all' }),
+    ...state.projects.map((p) =>
+      el('option', { value: p.id, textContent: p.name, selected: f.projectId === p.id })
+    ),
+  ]);
+
+  const tagSelect = el('select', { id: 'sv-tag-input', className: 'form-select' }, [
+    el('option', { value: 'all', textContent: 'All Tags', selected: (f.tag || 'all') === 'all' }),
+    ...allTags.map((tg) =>
+      el('option', { value: tg, textContent: `#${tg}`, selected: f.tag === tg })
+    ),
+  ]);
+
+  const searchInput = el('input', {
+    type: 'text',
+    id: 'sv-search-input',
+    className: 'form-input',
+    value: f.search || '',
+    placeholder: 'Optional keyword filter...',
+  });
+
+  const form = el(
+    'form',
+    {
+      className: 'form-grid',
+      onSubmit: (e) => {
+        e.preventDefault();
+        const name = nameInput.value.trim();
+        if (!name) {
+          nameErr.textContent = 'Smart view name is required.';
+          nameErr.hidden = false;
+          nameInput.focus();
+          return;
+        }
+        nameErr.hidden = true;
+        const payload = {
+          name,
+          icon: iconSelect.value,
+          filters: {
+            search: searchInput.value.trim(),
+            status: statusSelect.value,
+            priority: prioritySelect.value,
+            dueScope: dueScopeSelect.value,
+            projectId: projectSelect.value,
+            tag: tagSelect.value,
+          },
+        };
+        if (isEdit) {
+          updateSmartView(existingView.id, payload);
+          showToast(`Updated smart view "${name}".`, 'success');
+        } else {
+          const created = addSmartView(payload);
+          showToast(`Pinned "${name}" to sidebar.`, 'success');
+          if (created) navigateTo('smart', created.id);
+        }
+        close();
+      },
+    },
+    [
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', htmlFor: 'sv-name-input', textContent: 'View Name *' }),
+        nameInput,
+        nameErr,
+      ]),
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', htmlFor: 'sv-icon-input', textContent: 'Sidebar Icon' }),
+        iconSelect,
+      ]),
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', htmlFor: 'sv-status-input', textContent: 'Status' }),
+        statusSelect,
+      ]),
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', htmlFor: 'sv-priority-input', textContent: 'Priority' }),
+        prioritySelect,
+      ]),
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', htmlFor: 'sv-due-input', textContent: 'Schedule Scope' }),
+        dueScopeSelect,
+      ]),
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', htmlFor: 'sv-project-input', textContent: 'Project' }),
+        projectSelect,
+      ]),
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', htmlFor: 'sv-tag-input', textContent: 'Tag' }),
+        tagSelect,
+      ]),
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', htmlFor: 'sv-search-input', textContent: 'Keyword' }),
+        searchInput,
+      ]),
+    ]
+  );
+
+  const backdrop = el(
+    'div',
+    {
+      className: 'modal-backdrop',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-labelledby': 'sv-modal-title',
+      onClick: (e) => {
+        if (e.target === backdrop) close();
+      },
+    },
+    [
+      el('div', { className: 'modal-dialog' }, [
+        el('div', { className: 'modal-header' }, [
+          el('h2', {
+            id: 'sv-modal-title',
+            className: 'modal-title',
+            textContent: isEdit ? 'Edit Smart View' : 'Pin Custom Smart View',
+          }),
+          el(
+            'button',
+            { type: 'button', className: 'row-action-btn', ariaLabel: 'Close', onClick: close },
+            [icon('x', 16)]
+          ),
+        ]),
+        el('div', { className: 'modal-body' }, [form]),
+        el('div', { className: 'modal-footer' }, [
+          el('button', { type: 'button', className: 'btn btn-secondary', textContent: 'Cancel', onClick: close }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary',
+            textContent: isEdit ? 'Save Smart View' : 'Pin to Sidebar',
+            onClick: () => form.requestSubmit(),
+          }),
+        ]),
+      ]),
+    ]
+  );
+
+  modalRoot.appendChild(backdrop);
+  refreshIcons(backdrop);
+  document.addEventListener('keydown', onKey);
+  nameInput.focus();
+}
+
+export function renderSmartView(container, viewId) {
+  const state = getState();
+  const view = state.smartViews.find((v) => v.id === viewId);
+
+  if (!view) {
+    container.innerHTML = '';
+    container.appendChild(
+      el('div', { className: 'surface-card' }, [
+        el('div', { className: 'empty-state' }, [
+          el('div', { className: 'empty-icon' }, [icon('bookmark', 20)]),
+          el('h3', { className: 'empty-title', textContent: 'Smart view not found' }),
+          el('p', {
+            className: 'empty-desc',
+            textContent: 'This smart view may have been unpinned or deleted.',
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary',
+            textContent: 'Return to My Tasks',
+            onClick: () => navigateTo('tasks'),
+          }),
+        ]),
+      ])
+    );
+    refreshIcons(container);
+    return;
+  }
+
+  const today = toISODate();
+  const matching = sortTasks(
+    state.tasks.filter((t) => matchesSmartView(t, view, today)),
+    'priority'
+  );
+
+  const f = view.filters;
+  const criteria = [];
+  if (f.status !== 'active') criteria.push(`Status: ${f.status}`);
+  if (f.priority !== 'all') criteria.push(`Priority: ${f.priority.replace(/_/g, ' ')}`);
+  if (f.dueScope !== 'all') criteria.push(`Schedule: ${f.dueScope}`);
+  if (f.projectId !== 'all') {
+    const p = state.projects.find((pr) => pr.id === f.projectId);
+    if (p) criteria.push(`Project: ${p.name}`);
+  }
+  if (f.tag && f.tag !== 'all') criteria.push(`Tag: #${f.tag}`);
+  if (f.search) criteria.push(`Keyword: "${f.search}"`);
+
+  const defaults = {};
+  if (f.priority === 'urgent' || f.priority === 'high' || f.priority === 'medium' || f.priority === 'low') {
+    defaults.priority = f.priority;
+  } else if (f.priority === 'urgent_or_high') {
+    defaults.priority = 'high';
+  }
+  if (f.projectId !== 'all') defaults.projectId = f.projectId;
+  if (f.dueScope === 'today') defaults.dueDate = today;
+  if (f.dueScope === 'recurring') defaults.recurrence = 'weekly';
+  if (f.tag && f.tag !== 'all') defaults.tags = [f.tag];
+
+  const header = el('div', { className: 'page-header' }, [
+    el('div', {}, [
+      el('h1', { className: 'page-title', textContent: view.name }),
+      el('p', {
+        className: 'page-subtitle',
+        textContent:
+          criteria.length > 0
+            ? `${matching.length} matching task${matching.length === 1 ? '' : 's'} · ${criteria.join(' · ')}`
+            : `${matching.length} matching task${matching.length === 1 ? '' : 's'}`,
+      }),
+    ]),
+    el('div', { className: 'page-actions' }, [
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-secondary btn-sm',
+          onClick: () => openSmartViewModal(view),
+        },
+        [icon('sliders-horizontal', 14), el('span', { textContent: 'Edit Filters' })]
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-secondary btn-sm',
+          onClick: () => {
+            const csv = generateTasksCSV({ ...state, tasks: matching });
+            downloadTextFile(exportTodayCSVFilename(), csv, 'text/csv;charset=utf-8');
+            showToast(`Exported ${matching.length} task${matching.length === 1 ? '' : 's'} to CSV.`, 'success');
+          },
+        },
+        [icon('file-spreadsheet', 14), el('span', { textContent: 'Export CSV' })]
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-ghost btn-sm',
+          onClick: () => {
+            deleteSmartView(view.id);
+            navigateTo('tasks');
+          },
+        },
+        [icon('bookmark-minus', 14), el('span', { textContent: 'Unpin' })]
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-primary btn-sm',
+          onClick: () => openTaskModal(null, defaults),
+        },
+        [icon('plus', 15), el('span', { textContent: 'Add Matching Task' })]
+      ),
+    ]),
+  ]);
+
+  const card = el('div', { className: 'surface-card', style: { padding: '0' } });
+  if (matching.length === 0) {
+    card.appendChild(
+      el('div', { className: 'empty-state' }, [
+        el('div', { className: 'empty-icon' }, [icon(view.icon || 'bookmark', 20)]),
+        el('h3', { className: 'empty-title', textContent: `No tasks in "${view.name}"` }),
+        el('p', {
+          className: 'empty-desc',
+          textContent: 'Tasks matching this smart view filter will appear here automatically.',
+        }),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            onClick: () => openTaskModal(null, defaults),
+          },
+          [icon('plus', 14), el('span', { textContent: 'Add Matching Task' })]
+        ),
+      ])
+    );
+  } else {
+    card.appendChild(
+      el(
+        'div',
+        { className: 'task-list' },
+        matching.map((t) => createTaskRow(t, { showReschedule: true }))
+      )
+    );
+  }
+
+  container.innerHTML = '';
+  container.append(header, card);
   refreshIcons(container);
 }
 

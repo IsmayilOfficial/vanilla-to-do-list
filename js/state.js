@@ -5,6 +5,7 @@ import {
   loadStateFromStorage,
   normalizeGoal,
   normalizeProject,
+  normalizeSmartView,
   normalizeTask,
   saveStateToIndexedDB,
   saveStateToStorage,
@@ -15,6 +16,7 @@ import {
   computeNextOccurrenceDate,
   formatDisplayDate,
   generateId,
+  isTaskOverdue,
   showToast,
   toISODate,
 } from './utils.js';
@@ -525,10 +527,86 @@ export function clearNotifications() {
   commit();
 }
 
+/* Smart Views */
+export function matchesSmartView(task, view, todayISO = toISODate()) {
+  if (!task || !view || !view.filters) return false;
+  if (task.status === 'archived') return false;
+  const f = view.filters;
+
+  if (f.status === 'active' && task.status === 'completed') return false;
+  if (f.status !== 'all' && f.status !== 'active' && task.status !== f.status) return false;
+
+  if (f.priority === 'urgent_or_high') {
+    if (task.priority !== 'urgent' && task.priority !== 'high') return false;
+  } else if (f.priority !== 'all' && task.priority !== f.priority) {
+    return false;
+  }
+
+  if (f.projectId !== 'all' && task.projectId !== f.projectId) return false;
+  if (f.tag && f.tag !== 'all' && !(task.tags || []).includes(f.tag)) return false;
+
+  if (f.dueScope === 'today' && task.dueDate !== todayISO) return false;
+  if (f.dueScope === 'week') {
+    const weekEnd = addDaysISO(todayISO, 7);
+    if (!task.dueDate || task.dueDate < todayISO || task.dueDate > weekEnd) return false;
+  }
+  if (f.dueScope === 'overdue' && !isTaskOverdue(task)) return false;
+  if (f.dueScope === 'recurring' && (!task.recurrence || task.recurrence === 'none')) return false;
+
+  if (f.search) {
+    const q = f.search.toLowerCase();
+    const hay = `${task.title} ${task.description} ${task.category} ${(task.tags || []).join(' ')}`.toLowerCase();
+    if (!hay.includes(q)) return false;
+  }
+  return true;
+}
+
+export function addSmartView(input) {
+  const view = normalizeSmartView(input);
+  if (!view.name) return null;
+  pushUndoSnapshot(`Pin smart view "${view.name}"`);
+  appState.smartViews.push(view);
+  commit(`Pinned smart view "${view.name}"`);
+  return view;
+}
+
+export function updateSmartView(id, patch) {
+  const idx = appState.smartViews.findIndex((v) => v.id === id);
+  if (idx === -1) return null;
+  const prev = appState.smartViews[idx];
+  pushUndoSnapshot(`Update smart view "${prev.name}"`);
+  const next = normalizeSmartView({ ...prev, ...patch, id: prev.id });
+  appState.smartViews[idx] = next;
+  commit(`Updated smart view "${next.name}"`);
+  return next;
+}
+
+export function deleteSmartView(id) {
+  const idx = appState.smartViews.findIndex((v) => v.id === id);
+  if (idx === -1) return false;
+  const removed = appState.smartViews[idx];
+  pushUndoSnapshot(`Unpin smart view "${removed.name}"`);
+  appState.smartViews.splice(idx, 1);
+  commit(`Unpinned smart view "${removed.name}"`);
+  showToast(`Unpinned "${removed.name}".`, 'info', 4000, {
+    label: 'Undo',
+    onClick: () => undoLastAction(),
+  });
+  return true;
+}
+
 /* Settings & Import/Export */
 export function updateSettings(patch) {
   appState.settings = { ...appState.settings, ...patch };
   commit();
+}
+
+export function setKanbanWipLimit(colKey, limit) {
+  const current = appState.settings.kanbanWipLimits || { todo: 0, in_progress: 3, completed: 0 };
+  const clamped = Math.min(99, Math.max(0, Number(limit) || 0));
+  updateSettings({
+    kanbanWipLimits: { ...current, [colKey]: clamped },
+  });
 }
 
 export function exportWorkspaceJSON() {

@@ -7,6 +7,14 @@
   <meta name="description" content="TASKFLOW NEXUS is a dark-first productivity and task management workspace with Kanban, Calendar, Focus Timer, Projects, Goals, and Analytics.">
   <meta property="og:title" content="TASKFLOW NEXUS">
   <meta property="og:description" content="Premium productivity and task management workspace.">
+  <meta name="theme-color" content="#0B0D14">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Taskflow">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -96,9 +104,20 @@
             <span class="nav-count" id="nav-count-archive">0</span>
           </button>
         </div>
+
+        <div class="nav-section" id="pinned-smart-views-section">
+          <div class="nav-section-row">
+            <div class="nav-section-label">Smart Views</div>
+            <button id="add-smart-view-btn" class="row-action-btn" type="button" title="Pin new custom smart view" aria-label="Pin new custom smart view">
+              <i data-lucide="plus" width="13" height="13"></i>
+            </button>
+          </div>
+          <div id="sidebar-smart-views"></div>
+        </div>
       </nav>
 
       <div class="sidebar-footer">
+        <div id="pwa-install-slot" hidden></div>
         <button class="nav-item" type="button" data-route="settings" data-tooltip="Settings">
           <i class="nav-icon" data-lucide="settings"></i>
           <span class="nav-label">Settings</span>
@@ -223,6 +242,7 @@
     </div>
   </div>
 
+  <div id="offline-banner-root"></div>
   <div id="focus-mini-root"></div>
   <div id="modal-root"></div>
   <div id="palette-root"></div>

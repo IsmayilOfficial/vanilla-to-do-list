@@ -1,5 +1,6 @@
 import { getState, toggleTaskComplete, undoLastAction, updateTask } from './state.js';
 import { createTaskRow, openTaskModal } from './tasks.js';
+import { downloadTextFile, exportTodayICSFilename, generateCalendarICS } from './exports.js';
 import {
   addDaysISO,
   el,
@@ -562,6 +563,20 @@ export function renderCalendarView(container) {
           },
         }),
       ]),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-secondary btn-sm',
+          title: 'Download iCalendar (.ics) file for Google, Apple, or Outlook Calendar',
+          onClick: () => {
+            const ics = generateCalendarICS(getState());
+            downloadTextFile(exportTodayICSFilename(), ics, 'text/calendar;charset=utf-8');
+            showToast('Calendar schedule exported (.ics).', 'success');
+          },
+        },
+        [icon('calendar-arrow-down', 15), el('span', { textContent: 'Export .ics' })]
+      ),
       el(
         'button',
         {

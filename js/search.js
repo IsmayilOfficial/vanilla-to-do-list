@@ -10,10 +10,17 @@ import {
   undoLastAction,
 } from './state.js';
 import { navigateTo } from './router.js';
-import { openTaskModal } from './tasks.js';
+import { openSmartViewModal, openTaskModal } from './tasks.js';
 import { openProjectModal } from './projects.js';
 import { openGoalModal } from './goals.js';
 import { buildParsedSummaryItems, parseNaturalTaskInput } from './nlp.js';
+import {
+  downloadTextFile,
+  exportTodayCSVFilename,
+  exportTodayICSFilename,
+  generateCalendarICS,
+  generateTasksCSV,
+} from './exports.js';
 import { el, icon, refreshIcons, showToast } from './utils.js';
 
 export function openCommandPalette({ onThemeChange } = {}) {
@@ -57,6 +64,35 @@ export function openCommandPalette({ onThemeChange } = {}) {
         meta: 'Goals',
         iconName: 'target',
         run: () => openGoalModal(),
+      },
+      {
+        kind: 'Action',
+        title: 'Pin Custom Smart View',
+        meta: 'Sidebar',
+        iconName: 'bookmark-plus',
+        run: () => openSmartViewModal(),
+      },
+      {
+        kind: 'Export',
+        title: 'Export Tasks as CSV',
+        meta: 'Spreadsheet',
+        iconName: 'file-spreadsheet',
+        run: () => {
+          const csv = generateTasksCSV(getState());
+          downloadTextFile(exportTodayCSVFilename(), csv, 'text/csv;charset=utf-8');
+          showToast('Exported tasks as CSV.', 'success');
+        },
+      },
+      {
+        kind: 'Export',
+        title: 'Export Calendar (.ics)',
+        meta: 'iCalendar',
+        iconName: 'calendar-arrow-down',
+        run: () => {
+          const ics = generateCalendarICS(getState());
+          downloadTextFile(exportTodayICSFilename(), ics, 'text/calendar;charset=utf-8');
+          showToast('Exported schedule as .ics.', 'success');
+        },
       },
       ...(canUndo()
         ? [
@@ -243,6 +279,20 @@ export function openCommandPalette({ onThemeChange } = {}) {
           meta: g.targetDate || g.status,
           iconName: 'target',
           run: () => navigateTo('goals'),
+        });
+      }
+    });
+
+    // Pinned Smart Views
+    (state.smartViews || []).forEach((view) => {
+      const hay = `${view.name} smart view`.toLowerCase();
+      if (!q || hay.includes(q)) {
+        items.push({
+          kind: 'Smart View',
+          title: view.name,
+          meta: 'Pinned filter',
+          iconName: view.icon || 'bookmark',
+          run: () => navigateTo('smart', view.id),
         });
       }
     });

@@ -2,7 +2,7 @@ import { generateId } from './utils.js';
 
 export const STORAGE_KEY = 'taskflow_nexus_v1';
 export const LEGACY_TODOS_KEY = 'todos';
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const IDB_NAME = 'taskflow_nexus_db';
 const IDB_VERSION = 1;
@@ -13,6 +13,7 @@ const VALID_PRIORITIES = new Set(['low', 'medium', 'high', 'urgent']);
 const VALID_STATUSES = new Set(['todo', 'in_progress', 'completed', 'archived']);
 const VALID_THEMES = new Set(['dark', 'light', 'system']);
 const VALID_RECURRENCES = new Set(['none', 'daily', 'weekdays', 'weekly', 'monthly', 'custom_days']);
+const VALID_DUE_SCOPES = new Set(['all', 'today', 'week', 'overdue', 'recurring']);
 
 export function createDefaultState() {
   const now = new Date().toISOString();
@@ -22,6 +23,34 @@ export function createDefaultState() {
     projects: [],
     goals: [],
     focusSessions: [],
+    smartViews: [
+      {
+        id: 'sv_priority_focus',
+        name: 'High Priority Focus',
+        icon: 'flame',
+        filters: {
+          search: '',
+          status: 'active',
+          priority: 'urgent_or_high',
+          projectId: 'all',
+          tag: 'all',
+          dueScope: 'all',
+        },
+      },
+      {
+        id: 'sv_recurring_rituals',
+        name: 'Recurring Rituals',
+        icon: 'repeat',
+        filters: {
+          search: '',
+          status: 'active',
+          priority: 'all',
+          projectId: 'all',
+          tag: 'all',
+          dueScope: 'recurring',
+        },
+      },
+    ],
     notifications: [],
     activities: [],
     settings: {
@@ -35,6 +64,7 @@ export function createDefaultState() {
       roundsBeforeLongBreak: 4,
       autoStartNext: false,
       soundEnabled: true,
+      kanbanWipLimits: { todo: 0, in_progress: 3, completed: 0 },
     },
     meta: {
       migratedLegacyTodos: false,
@@ -158,6 +188,25 @@ export function normalizeGoal(raw = {}) {
   };
 }
 
+export function normalizeSmartView(raw = {}) {
+  const f = raw.filters && typeof raw.filters === 'object' ? raw.filters : {};
+  const validPriorityFilter = new Set(['all', 'urgent_or_high', 'urgent', 'high', 'medium', 'low']);
+  const validStatusFilter = new Set(['active', 'all', 'todo', 'in_progress', 'completed']);
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : generateId('sv'),
+    name: String(raw.name || 'Smart View').trim().slice(0, 50),
+    icon: typeof raw.icon === 'string' && raw.icon ? raw.icon : 'bookmark',
+    filters: {
+      search: typeof f.search === 'string' ? f.search.slice(0, 100) : '',
+      status: validStatusFilter.has(f.status) ? f.status : 'active',
+      priority: validPriorityFilter.has(f.priority) ? f.priority : 'all',
+      projectId: typeof f.projectId === 'string' && f.projectId ? f.projectId : 'all',
+      tag: typeof f.tag === 'string' && f.tag ? f.tag : 'all',
+      dueScope: VALID_DUE_SCOPES.has(f.dueScope) ? f.dueScope : 'all',
+    },
+  };
+}
+
 export function validateAndNormalizeState(raw) {
   const base = createDefaultState();
   if (!raw || typeof raw !== 'object') return base;
@@ -214,6 +263,7 @@ export function validateAndNormalizeState(raw) {
     : [];
 
   const s = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
+  const rawWip = s.kanbanWipLimits && typeof s.kanbanWipLimits === 'object' ? s.kanbanWipLimits : {};
   const settings = {
     userName: typeof s.userName === 'string' && s.userName.trim() ? s.userName.trim().slice(0, 80) : 'Workspace User',
     userRole: typeof s.userRole === 'string' && s.userRole.trim() ? s.userRole.trim().slice(0, 80) : 'Personal Workspace',
@@ -225,7 +275,16 @@ export function validateAndNormalizeState(raw) {
     roundsBeforeLongBreak: Math.min(10, Math.max(2, Number(s.roundsBeforeLongBreak) || 4)),
     autoStartNext: Boolean(s.autoStartNext),
     soundEnabled: s.soundEnabled === undefined ? true : Boolean(s.soundEnabled),
+    kanbanWipLimits: {
+      todo: Math.min(99, Math.max(0, Number(rawWip.todo) || 0)),
+      in_progress: Math.min(99, Math.max(0, rawWip.in_progress === undefined ? 3 : Number(rawWip.in_progress) || 0)),
+      completed: Math.min(99, Math.max(0, Number(rawWip.completed) || 0)),
+    },
   };
+
+  const smartViews = Array.isArray(raw.smartViews)
+    ? raw.smartViews.map(normalizeSmartView).filter((v) => v.name.length > 0)
+    : base.smartViews;
 
   const m = raw.meta && typeof raw.meta === 'object' ? raw.meta : {};
   const meta = {
@@ -242,6 +301,7 @@ export function validateAndNormalizeState(raw) {
     projects,
     goals,
     focusSessions,
+    smartViews,
     notifications,
     activities,
     settings,

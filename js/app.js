@@ -8,18 +8,28 @@ import {
   importWorkspaceJSON,
   initState,
   loadSampleWorkspace,
+  matchesSmartView,
   redoLastAction,
   subscribe,
   undoLastAction,
   updateSettings,
 } from './state.js';
-import { getCurrentRoute, initRouter, navigateTo, ROUTE_TITLES } from './router.js';
+import {
+  getCurrentRoute,
+  getCurrentSmartViewId,
+  initRouter,
+  navigateTo,
+  ROUTE_TITLES,
+} from './router.js';
 import {
   createTaskRow,
+  handleTaskListKeyShortcut,
+  openSmartViewModal,
   openTaskModal,
   renderArchiveView,
   renderKanbanView,
   renderMyTasksView,
+  renderSmartView,
   renderTodayView,
   renderUpcomingView,
 } from './tasks.js';
@@ -28,6 +38,21 @@ import { openGoalModal, renderGoalsView } from './goals.js';
 import { renderCalendarView } from './calendar.js';
 import { initFocusVisibilitySync, renderFocusMiniBar, renderFocusView } from './focus.js';
 import { createQuickCaptureBar } from './nlp.js';
+import {
+  downloadTextFile,
+  exportTodayCSVFilename,
+  exportTodayICSFilename,
+  generateCalendarICS,
+  generateTasksCSV,
+} from './exports.js';
+import {
+  getPWAStatus,
+  initPWA,
+  renderInstallBannerButton,
+  showIOSInstallInstructions,
+  subscribePWAStatus,
+  triggerPWAInstall,
+} from './pwa.js';
 import {
   computeProductivityStreak,
   createStatusDoughnutChart,
@@ -122,6 +147,54 @@ function syncShellChrome() {
   if (undoBtn) {
     undoBtn.disabled = !canUndo();
   }
+
+  renderSidebarSmartViews(state, today);
+}
+
+function renderSidebarSmartViews(state, today) {
+  const listEl = document.getElementById('sidebar-smart-views');
+  if (!listEl) return;
+  const route = getCurrentRoute();
+  const activeSmartId = getCurrentSmartViewId();
+  const views = state.smartViews || [];
+
+  listEl.innerHTML = '';
+  if (views.length === 0) {
+    listEl.appendChild(
+      el('div', {
+        className: 'nav-section-label',
+        style: { opacity: '0.65', fontWeight: '400', textTransform: 'none', letterSpacing: '0' },
+        textContent: 'No pinned views yet',
+      })
+    );
+    return;
+  }
+
+  views.forEach((view) => {
+    const count = state.tasks.filter((t) => matchesSmartView(t, view, today)).length;
+    const isActive = route === 'smart' && activeSmartId === view.id;
+    const btn = el(
+      'button',
+      {
+        type: 'button',
+        className: `nav-item ${isActive ? 'active' : ''}`,
+        dataset: { tooltip: view.name, smartViewId: view.id },
+        onClick: () => {
+          navigateTo('smart', view.id);
+          document.getElementById('sidebar')?.classList.remove('mobile-open');
+          document.getElementById('sidebar-backdrop')?.classList.remove('open');
+        },
+      },
+      [
+        icon(view.icon || 'bookmark', 18, 'nav-icon'),
+        el('span', { className: 'nav-label', textContent: view.name }),
+        el('span', { className: 'nav-count', textContent: String(count) }),
+      ]
+    );
+    listEl.appendChild(btn);
+  });
+
+  refreshIcons(listEl);
 }
 
 function renderOverviewView(container) {
@@ -647,12 +720,21 @@ function renderSettingsView(container) {
   ]);
 
   const sampleLoaded = hasSampleData();
+  const pwaStatus = getPWAStatus();
+  const installStateLabel = pwaStatus.isStandalone
+    ? 'Installed standalone app'
+    : pwaStatus.isInstallable
+    ? 'Ready to install to desktop/home screen'
+    : pwaStatus.isIOS
+    ? 'Safari iOS Home Screen install supported'
+    : 'Offline caching active via Service Worker';
+
   const dataCard = el('div', { className: 'surface-card col-span-12' }, [
-    el('h2', { className: 'section-title', style: { marginBottom: '8px' }, textContent: 'Data Management & Migration' }),
+    el('h2', { className: 'section-title', style: { marginBottom: '8px' }, textContent: 'Data Export, Offline PWA & Migration' }),
     el('p', {
       className: 'text-muted',
       style: { fontSize: '0.875rem', marginBottom: '16px' },
-      textContent: `Schema v${state.schemaVersion} · Storage: ${state.meta.storageEngine || 'IndexedDB + localStorage'} · ${state.tasks.length} tasks · ${state.projects.length} projects · ${state.goals.length} goals · Legacy migration: ${state.meta.migratedLegacyCount} imported from "todos".`,
+      textContent: `Schema v${state.schemaVersion} · Storage: ${state.meta.storageEngine || 'IndexedDB + localStorage'} · ${state.tasks.length} tasks · ${(state.smartViews || []).length} smart views · PWA: ${installStateLabel} (${pwaStatus.isOnline ? 'Online' : 'Offline'}).`,
     }),
     fileInput,
     el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '10px' } }, [
@@ -680,10 +762,47 @@ function renderSettingsView(container) {
         {
           type: 'button',
           className: 'btn btn-secondary',
+          onClick: () => {
+            const csv = generateTasksCSV(getState());
+            downloadTextFile(exportTodayCSVFilename(), csv, 'text/csv;charset=utf-8');
+            showToast('Tasks exported to CSV.', 'success');
+          },
+        },
+        [icon('file-spreadsheet', 15), el('span', { textContent: 'Export CSV' })]
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-secondary',
+          onClick: () => {
+            const ics = generateCalendarICS(getState());
+            downloadTextFile(exportTodayICSFilename(), ics, 'text/calendar;charset=utf-8');
+            showToast('Calendar schedule exported (.ics).', 'success');
+          },
+        },
+        [icon('calendar-arrow-down', 15), el('span', { textContent: 'Export Calendar (.ics)' })]
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-secondary',
           onClick: () => fileInput.click(),
         },
         [icon('upload', 15), el('span', { textContent: 'Import JSON Backup' })]
       ),
+      !pwaStatus.isStandalone && (pwaStatus.isInstallable || pwaStatus.isIOS)
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-secondary',
+              onClick: () => (pwaStatus.isInstallable ? triggerPWAInstall() : showIOSInstallInstructions()),
+            },
+            [icon('download-cloud', 15), el('span', { textContent: pwaStatus.isIOS ? 'iOS Install Guide' : 'Install App' })]
+          )
+        : null,
       el(
         'button',
         {
@@ -742,11 +861,14 @@ function renderHelpView(container) {
 
   const shortcuts = [
     ['Cmd / Ctrl + K', 'Open Global Search & Command Palette'],
+    ['J / K', 'Move focus down / up across visible task rows'],
+    ['X', 'Toggle completion of focused task row'],
+    ['E', 'Open inline editor on focused task row'],
     ['N', 'Create a new task (when not typing in a field)'],
     ['Cmd / Ctrl + Z', 'Undo last workspace mutation'],
     ['Cmd / Ctrl + Shift + Z', 'Redo undone workspace mutation'],
     ['Cmd / Ctrl + Enter', 'Save active Task, Project, or Goal modal'],
-    ['Escape', 'Close active modal, palette, or dropdown'],
+    ['Escape', 'Close active modal, inline edit, palette, or dropdown'],
   ];
 
   const shortcutsCard = el('div', { className: 'surface-card col-span-6' }, [
@@ -764,17 +886,17 @@ function renderHelpView(container) {
   ]);
 
   const guideCard = el('div', { className: 'surface-card col-span-6' }, [
-    el('h2', { className: 'section-title', style: { marginBottom: '12px' }, textContent: 'Data Persistence & Migration' }),
+    el('h2', { className: 'section-title', style: { marginBottom: '12px' }, textContent: 'Offline PWA, Exports & Persistence' }),
     el('p', {
       className: 'text-muted',
       style: { fontSize: '0.875rem', lineHeight: '1.6', marginBottom: '12px' },
       textContent:
-        'TASKFLOW NEXUS stores all tasks, recurring schedules, projects, goals, focus history, and settings locally across IndexedDB and localStorage under schema v2. Legacy tasks previously saved under the original "todos" key are migrated automatically.',
+        'TASKFLOW NEXUS stores all tasks, recurring schedules, smart views, WIP limits, projects, goals, focus history, and settings locally across IndexedDB and localStorage under schema v3, with offline PWA support and CSV / iCalendar (.ics) / JSON exports.',
     }),
     el('button', {
       type: 'button',
       className: 'btn btn-secondary btn-sm',
-      textContent: 'Go to Backup Settings',
+      textContent: 'Go to Export & PWA Settings',
       onClick: () => navigateTo('settings'),
     }),
   ]);
@@ -786,16 +908,22 @@ function renderHelpView(container) {
 
 function renderActiveRoute() {
   const route = getCurrentRoute();
+  const smartViewId = getCurrentSmartViewId();
   const container = document.getElementById('view-container');
   const breadcrumb = document.getElementById('breadcrumb-current');
   if (!container) return;
 
   if (breadcrumb) {
-    breadcrumb.textContent = ROUTE_TITLES[route] || 'Overview';
+    if (route === 'smart') {
+      const sv = (getState().smartViews || []).find((v) => v.id === smartViewId);
+      breadcrumb.textContent = sv ? sv.name : ROUTE_TITLES.smart;
+    } else {
+      breadcrumb.textContent = ROUTE_TITLES[route] || 'Overview';
+    }
   }
 
   document.querySelectorAll('.nav-item[data-route]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.route === route);
+    btn.classList.toggle('active', route !== 'smart' && btn.dataset.route === route);
   });
 
   if (route !== 'overview' && route !== 'analytics') {
@@ -842,6 +970,9 @@ function renderActiveRoute() {
     case 'help':
       renderHelpView(container);
       break;
+    case 'smart':
+      renderSmartView(container, smartViewId);
+      break;
     default:
       renderOverviewView(container);
   }
@@ -886,6 +1017,8 @@ function wireGlobalControls() {
 
   document.getElementById('quick-add-btn')?.addEventListener('click', () => openTaskModal());
   document.getElementById('undo-btn')?.addEventListener('click', () => undoLastAction());
+  document.getElementById('add-smart-view-btn')?.addEventListener('click', () => openSmartViewModal());
+  window.addEventListener('taskflow:rerender', () => renderActiveRoute());
 
   // Dropdown management
   const dropdowns = [
@@ -1011,6 +1144,20 @@ function wireGlobalControls() {
       return;
     }
 
+    if (
+      !isTyping &&
+      !modalOpen &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      ['j', 'k', 'x', 'e'].includes(e.key.toLowerCase())
+    ) {
+      if (handleTaskListKeyShortcut(e.key)) {
+        e.preventDefault();
+        return;
+      }
+    }
+
     if (e.key === 'Escape') {
       closeAllDropdowns();
       closeMobileDrawer();
@@ -1024,6 +1171,14 @@ function bootstrap() {
   evaluateSystemNotifications();
   initFocusVisibilitySync();
   wireGlobalControls();
+
+  initPWA();
+  const installSlot = document.getElementById('pwa-install-slot');
+  renderInstallBannerButton(installSlot);
+  subscribePWAStatus(() => {
+    renderInstallBannerButton(installSlot);
+    if (getCurrentRoute() === 'settings') renderActiveRoute();
+  });
 
   subscribe(() => {
     evaluateSystemNotifications();
