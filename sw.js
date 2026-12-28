@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'taskflow-nexus-shell-v1';
+const CACHE_VERSION = 'taskflow-nexus-shell-v2';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -21,6 +21,7 @@ const PRECACHE_ASSETS = [
   '/js/notifications.js',
   '/js/search.js',
   '/js/nlp.js',
+  '/js/ai.js',
   '/js/exports.js',
   '/js/pwa.js',
   '/js/utils.js',
@@ -72,6 +73,11 @@ self.addEventListener('fetch', (event) => {
         )
       );
     }
+    return;
+  }
+
+  // Always bypass Service Worker cache for API endpoints
+  if (url.pathname.startsWith('/api/')) {
     return;
   }
 

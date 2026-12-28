@@ -13,11 +13,13 @@ import {
   setKanbanWipLimit,
   toggleSubtask,
   toggleTaskComplete,
+  undoLastAction,
   updateSmartView,
   updateTask,
 } from './state.js';
 import { navigateTo } from './router.js';
 import { createQuickCaptureBar } from './nlp.js';
+import { requestTaskBreakdown } from './ai.js';
 import { downloadTextFile, exportTodayCSVFilename, generateTasksCSV } from './exports.js';
 import {
   addDaysISO,
@@ -54,11 +56,60 @@ const kanbanFilterState = {
 
 const selectedTaskIds = new Set();
 const expandedKanbanSubtasks = new Set();
+const aiBusyTaskIds = new Set();
 let inlineEditingTaskId = null;
 let focusedTaskId = null;
 
 function requestRerender() {
   window.dispatchEvent(new CustomEvent('taskflow:rerender'));
+}
+
+async function runAITaskBreakdown(task, { expandKanban = false } = {}) {
+  if (!task || aiBusyTaskIds.has(task.id)) return;
+  aiBusyTaskIds.add(task.id);
+  requestRerender();
+
+  try {
+    const existing = Array.isArray(task.subtasks) ? task.subtasks : [];
+    const result = await requestTaskBreakdown({
+      title: task.title,
+      description: task.description,
+      category: task.category,
+      existingSubtasks: existing.map((s) => s.title),
+    });
+
+    const newSteps = result.subtasks.map((stepTitle) => ({
+      id: generateId('sub'),
+      title: stepTitle,
+      completed: false,
+    }));
+
+    const patch = {
+      subtasks: [...existing, ...newSteps],
+    };
+    if ((!task.estimatedMinutes || task.estimatedMinutes <= 0) && result.suggestedEstimatedMinutes > 0) {
+      patch.estimatedMinutes = result.suggestedEstimatedMinutes;
+    }
+
+    aiBusyTaskIds.delete(task.id);
+    if (expandKanban) {
+      expandedKanbanSubtasks.add(task.id);
+    }
+    updateTask(task.id, patch);
+    showToast(
+      `Added ${newSteps.length} actionable subtask${newSteps.length === 1 ? '' : 's'} with AI.`,
+      'success',
+      4500,
+      {
+        label: 'Undo',
+        onClick: () => undoLastAction(),
+      }
+    );
+  } catch (err) {
+    aiBusyTaskIds.delete(task.id);
+    requestRerender();
+    showToast(err?.message || 'AI task breakdown failed.', 'error', 4800);
+  }
 }
 
 function syncFocusHighlights() {
@@ -352,6 +403,81 @@ export function openTaskModal(existingTask = null, defaults = {}) {
     newSubtaskInput.focus();
   };
 
+  const aiStatusEl = el('p', {
+    className: 'ai-breakdown-status',
+    hidden: true,
+    role: 'status',
+  });
+
+  const aiBtnLabel = el('span', { textContent: 'Break down with AI' });
+  const aiBreakdownBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-secondary btn-sm ai-breakdown-btn',
+      title: 'Generate granular actionable subtasks from task title & description using AI',
+      onClick: async () => {
+        const draftTitle = titleInput.value.trim();
+        const draftDesc = descInput.value.trim();
+        if (!draftTitle && !draftDesc) {
+          aiStatusEl.textContent = 'Enter a task title or description first so AI can break it down.';
+          aiStatusEl.className = 'ai-breakdown-status is-error';
+          aiStatusEl.hidden = false;
+          titleInput.focus();
+          return;
+        }
+
+        aiBreakdownBtn.disabled = true;
+        aiBtnLabel.textContent = 'Breaking down...';
+        aiBreakdownBtn.classList.add('is-loading');
+        aiStatusEl.textContent = 'Analyzing task description and drafting actionable steps...';
+        aiStatusEl.className = 'ai-breakdown-status';
+        aiStatusEl.hidden = false;
+
+        try {
+          const result = await requestTaskBreakdown({
+            title: draftTitle,
+            description: draftDesc,
+            category: categoryInput.value.trim() || 'General',
+            existingSubtasks: subtasksDraft.map((s) => s.title).filter(Boolean),
+          });
+
+          const appended = result.subtasks.map((stepTitle) => ({
+            id: generateId('sub'),
+            title: stepTitle,
+            completed: false,
+          }));
+          subtasksDraft.push(...appended);
+          renderSubtaskDrafts();
+
+          let note = `Added ${appended.length} subtask${appended.length === 1 ? '' : 's'} below.`;
+          if ((!estInput.value || Number(estInput.value) === 0) && result.suggestedEstimatedMinutes > 0) {
+            estInput.value = String(result.suggestedEstimatedMinutes);
+            note += ` Estimated total: ${result.suggestedEstimatedMinutes} min.`;
+          }
+
+          aiStatusEl.textContent = note;
+          aiStatusEl.className = 'ai-breakdown-status is-success';
+          aiStatusEl.hidden = false;
+          showToast(`Generated ${appended.length} actionable subtasks.`, 'success');
+        } catch (err) {
+          const msg = err?.message || 'Unable to generate subtasks right now.';
+          aiStatusEl.textContent = msg;
+          aiStatusEl.className = 'ai-breakdown-status is-error';
+          aiStatusEl.hidden = false;
+          showToast(msg, 'error', 4800);
+        } finally {
+          if (aiBreakdownBtn.isConnected) {
+            aiBreakdownBtn.disabled = false;
+            aiBtnLabel.textContent = 'Break down with AI';
+            aiBreakdownBtn.classList.remove('is-loading');
+          }
+        }
+      },
+    },
+    [icon('sparkles', 14), aiBtnLabel]
+  );
+
   const form = el('form', {
     className: 'form-grid',
     onSubmit: (e) => {
@@ -455,7 +581,11 @@ export function openTaskModal(existingTask = null, defaults = {}) {
     recurrenceIntervalField,
     recurrenceEndField,
     el('div', { className: 'form-field full' }, [
-      el('label', { className: 'form-label', textContent: 'Subtasks' }),
+      el('div', { className: 'subtasks-header-row' }, [
+        el('label', { className: 'form-label', textContent: 'Subtasks' }),
+        aiBreakdownBtn,
+      ]),
+      aiStatusEl,
       subtasksListEl,
       el('div', { style: { display: 'flex', gap: '8px' } }, [
         newSubtaskInput,
@@ -761,7 +891,22 @@ export function createTaskRow(task, options = {}) {
       )
     );
   } else {
+    const isAiBusy = aiBusyTaskIds.has(task.id);
     actions.push(
+      !isCompleted
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: `row-action-btn ai-sparkle-btn ${isAiBusy ? 'is-loading' : ''}`,
+              disabled: isAiBusy,
+              title: isAiBusy ? 'Breaking down with AI...' : 'Break down into subtasks with AI',
+              ariaLabel: `Break down ${task.title} into subtasks with AI`,
+              onClick: () => runAITaskBreakdown(task),
+            },
+            [icon(isAiBusy ? 'loader-2' : 'sparkles', 14, isAiBusy ? 'spin-icon' : '')]
+          )
+        : null,
       el(
         'button',
         {
@@ -1881,6 +2026,28 @@ export function renderKanbanView(container) {
               el('div', { className: 'kanban-card-actions' }, [
                 moveSelect,
                 el('div', { style: { display: 'flex', gap: '4px' } }, [
+                  task.status !== 'completed'
+                    ? el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: `row-action-btn ai-sparkle-btn ${aiBusyTaskIds.has(task.id) ? 'is-loading' : ''}`,
+                          disabled: aiBusyTaskIds.has(task.id),
+                          title: aiBusyTaskIds.has(task.id)
+                            ? 'Breaking down with AI...'
+                            : 'Break down into subtasks with AI',
+                          ariaLabel: `Break down ${task.title} into subtasks with AI`,
+                          onClick: () => runAITaskBreakdown(task, { expandKanban: true }),
+                        },
+                        [
+                          icon(
+                            aiBusyTaskIds.has(task.id) ? 'loader-2' : 'sparkles',
+                            13,
+                            aiBusyTaskIds.has(task.id) ? 'spin-icon' : ''
+                          ),
+                        ]
+                      )
+                    : null,
                   task.status !== 'completed'
                     ? el(
                         'button',

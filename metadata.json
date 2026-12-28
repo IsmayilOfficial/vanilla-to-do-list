@@ -1,0 +1,8 @@
+{
+  "name": "TASKFLOW NEXUS",
+  "description": "Dark-first vanilla JavaScript productivity platform with tasks, recurring schedules, Kanban board, hourly time-blocking calendar, Focus timer, Analytics, Smart Views, offline PWA, and AI subtask breakdown.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

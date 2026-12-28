@@ -1856,4 +1856,60 @@
   color: var(--text-muted);
 }
 
+/* AI Subtask Breakdown */
+.subtasks-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ai-breakdown-btn {
+  color: var(--primary);
+  border-color: rgba(139, 92, 246, 0.35);
+  background-color: var(--primary-soft);
+}
+
+.ai-breakdown-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  background-color: rgba(139, 92, 246, 0.22);
+}
+
+.ai-sparkle-btn:hover:not(:disabled) {
+  color: var(--primary);
+  background-color: var(--primary-soft);
+}
+
+.ai-breakdown-status {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin: 2px 0 4px;
+  line-height: 1.4;
+}
+
+.ai-breakdown-status.is-success {
+  color: var(--success);
+}
+
+.ai-breakdown-status.is-error {
+  color: var(--danger);
+}
+
+@keyframes tfSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin-icon {
+  animation: tfSpin 900ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin-icon {
+    animation: none;
+  }
+}
+
 
