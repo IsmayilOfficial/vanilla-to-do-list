@@ -1,9 +1,12 @@
-import { getState, pushNotification, recordFocusSession } from './state.js';
+import { getState, pushNotification, recordFocusSession, updateSettings } from './state.js';
+import { getCurrentRoute, navigateTo } from './router.js';
 import { el, formatRelativeTime, icon, refreshIcons, showToast, toISODate } from './utils.js';
 
 const timerRuntime = {
   mode: 'focus', // focus | short | long
   running: false,
+  hasStarted: false,
+  completedFocusRounds: 0,
   endTimestamp: null,
   remainingMs: 25 * 60 * 1000,
   totalMs: 25 * 60 * 1000,
@@ -11,6 +14,47 @@ const timerRuntime = {
   intervalId: null,
   onTickRefresh: null,
 };
+
+let audioCtx = null;
+
+function playChime(kind = 'focus') {
+  if (!getState().settings.soundEnabled) return;
+  try {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!audioCtx) audioCtx = new AudioCtor();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+
+    const now = audioCtx.currentTime;
+    const notes = kind === 'focus' ? [523.25, 659.25, 783.99] : [587.33, 440.0];
+    notes.forEach((freq, idx) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.14 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.55);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now + idx * 0.14);
+      osc.stop(now + idx * 0.14 + 0.6);
+    });
+  } catch {
+    // Ignore audio errors when autoplay is restricted
+  }
+}
+
+function maybeSendDesktopNotification(title, body) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  try {
+    new Notification(title, { body });
+  } catch {
+    // Ignore notification restrictions in embedded iframes
+  }
+}
 
 function getModeDurationMs(mode) {
   const { settings } = getState();
@@ -21,6 +65,10 @@ function getModeDurationMs(mode) {
       ? settings.pomodoroShortMin || 5
       : settings.pomodoroLongMin || 15;
   return mins * 60 * 1000;
+}
+
+function getCycleTarget() {
+  return Math.max(2, Number(getState().settings.roundsBeforeLongBreak) || 4);
 }
 
 function formatClock(ms) {
@@ -39,37 +87,175 @@ function updateDocumentTitle() {
   }
 }
 
-function completeCurrentSession() {
+function updateMiniBarDOM() {
+  const root = document.getElementById('focus-mini-root');
+  if (!root) return;
+  const route = getCurrentRoute();
+  const shouldShow =
+    route !== 'focus' &&
+    (timerRuntime.running || (timerRuntime.hasStarted && timerRuntime.remainingMs < timerRuntime.totalMs));
+
+  if (!shouldShow) {
+    root.innerHTML = '';
+    return;
+  }
+
+  const existingTime = root.querySelector('.focus-mini-time');
+  const existingPlayBtn = root.querySelector('[data-mini-toggle]');
+  const existingDot = root.querySelector('.focus-mini-dot');
+
+  if (existingTime && existingPlayBtn && existingDot) {
+    existingTime.textContent = formatClock(timerRuntime.remainingMs);
+    existingDot.classList.toggle('is-break', timerRuntime.mode !== 'focus');
+    existingDot.classList.toggle('is-paused', !timerRuntime.running);
+    return;
+  }
+
+  renderFocusMiniBar(route);
+}
+
+export function renderFocusMiniBar(currentRoute = getCurrentRoute()) {
+  const root = document.getElementById('focus-mini-root');
+  if (!root) return;
+
+  const shouldShow =
+    currentRoute !== 'focus' &&
+    (timerRuntime.running || (timerRuntime.hasStarted && timerRuntime.remainingMs < timerRuntime.totalMs));
+
+  if (!shouldShow) {
+    root.innerHTML = '';
+    return;
+  }
+
+  const state = getState();
+  const linkedTask = state.tasks.find((t) => t.id === timerRuntime.selectedTaskId);
+  const modeText =
+    timerRuntime.mode === 'focus'
+      ? `Focus · R${(timerRuntime.completedFocusRounds % getCycleTarget()) + 1}/${getCycleTarget()}`
+      : timerRuntime.mode === 'long'
+      ? 'Long Break'
+      : 'Short Break';
+
+  const bar = el('aside', { className: 'focus-mini-bar', role: 'region', ariaLabel: 'Active focus timer' }, [
+    el('span', {
+      className: `focus-mini-dot ${timerRuntime.mode !== 'focus' ? 'is-break' : ''} ${!timerRuntime.running ? 'is-paused' : ''}`,
+      ariaHidden: 'true',
+    }),
+    el('div', { className: 'focus-mini-meta' }, [
+      el('span', { className: 'focus-mini-time', textContent: formatClock(timerRuntime.remainingMs) }),
+      el('span', {
+        className: 'focus-mini-task',
+        textContent: linkedTask ? `${modeText} · ${linkedTask.title}` : modeText,
+      }),
+    ]),
+    el('div', { className: 'focus-mini-actions' }, [
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'row-action-btn',
+          dataset: { miniToggle: '1' },
+          title: timerRuntime.running ? 'Pause timer' : 'Resume timer',
+          ariaLabel: timerRuntime.running ? 'Pause timer' : 'Resume timer',
+          onClick: () => {
+            if (timerRuntime.running) pauseTimer();
+            else startTimer();
+            renderFocusMiniBar(getCurrentRoute());
+          },
+        },
+        [icon(timerRuntime.running ? 'pause' : 'play', 14)]
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'row-action-btn',
+          title: 'Open Focus Mode',
+          ariaLabel: 'Open Focus Mode',
+          onClick: () => navigateTo('focus'),
+        },
+        [icon('maximize-2', 14)]
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'row-action-btn danger',
+          title: 'Reset & hide mini-timer',
+          ariaLabel: 'Reset timer',
+          onClick: () => {
+            resetTimer();
+            renderFocusMiniBar(getCurrentRoute());
+          },
+        },
+        [icon('x', 14)]
+      ),
+    ]),
+  ]);
+
+  root.innerHTML = '';
+  root.appendChild(bar);
+  refreshIcons(root);
+}
+
+function completeCurrentSession({ isManualEarly = false } = {}) {
   clearInterval(timerRuntime.intervalId);
   timerRuntime.intervalId = null;
   timerRuntime.running = false;
   timerRuntime.endTimestamp = null;
 
-  const durationMinutes = Math.max(1, Math.round(timerRuntime.totalMs / 60000));
+  const elapsedMs = Math.max(0, timerRuntime.totalMs - timerRuntime.remainingMs);
+  const loggedMinutes =
+    isManualEarly && elapsedMs > 0
+      ? Math.max(1, Math.round(elapsedMs / 60000))
+      : Math.max(1, Math.round(timerRuntime.totalMs / 60000));
+
+  const finishedMode = timerRuntime.mode;
   recordFocusSession({
-    mode: timerRuntime.mode,
-    durationMinutes,
+    mode: finishedMode,
+    durationMinutes: loggedMinutes,
     taskId: timerRuntime.selectedTaskId,
   });
 
-  const label =
-    timerRuntime.mode === 'focus'
-      ? `Focus session (${durationMinutes}m) completed!`
-      : `Break (${durationMinutes}m) finished!`;
+  const cycleTarget = getCycleTarget();
+  let nextMode = 'focus';
+  let label = '';
 
-  showToast(label, 'success', 5000);
+  if (finishedMode === 'focus') {
+    timerRuntime.completedFocusRounds += 1;
+    const isLongBreakTurn = timerRuntime.completedFocusRounds % cycleTarget === 0;
+    nextMode = isLongBreakTurn ? 'long' : 'short';
+    label = isLongBreakTurn
+      ? `Focus round ${timerRuntime.completedFocusRounds} complete (${loggedMinutes}m). Time for a long break!`
+      : `Focus session (${loggedMinutes}m) complete. Ready for a short break.`;
+    playChime('focus');
+  } else {
+    nextMode = 'focus';
+    label = `Break (${loggedMinutes}m) finished. Back to focus!`;
+    playChime('break');
+  }
+
+  showToast(label, 'success', 5500);
   pushNotification({
     type: 'achievement',
-    title: 'Focus Session Complete',
+    title: finishedMode === 'focus' ? 'Focus Session Complete' : 'Break Finished',
     message: label,
     route: 'focus',
   });
+  maybeSendDesktopNotification('TASKFLOW NEXUS', label);
 
-  // Reset for next round
-  timerRuntime.totalMs = getModeDurationMs(timerRuntime.mode);
+  timerRuntime.mode = nextMode;
+  timerRuntime.totalMs = getModeDurationMs(nextMode);
   timerRuntime.remainingMs = timerRuntime.totalMs;
-  updateDocumentTitle();
+  timerRuntime.hasStarted = false;
 
+  if (getState().settings.autoStartNext) {
+    startTimer();
+  } else {
+    updateDocumentTitle();
+  }
+
+  renderFocusMiniBar(getCurrentRoute());
   if (timerRuntime.onTickRefresh) timerRuntime.onTickRefresh();
 }
 
@@ -78,10 +264,11 @@ function syncRemainingFromClock() {
   const left = timerRuntime.endTimestamp - Date.now();
   if (left <= 0) {
     timerRuntime.remainingMs = 0;
-    completeCurrentSession();
+    completeCurrentSession({ isManualEarly: false });
   } else {
     timerRuntime.remainingMs = left;
     updateDocumentTitle();
+    updateMiniBarDOM();
     if (timerRuntime.onTickRefresh) timerRuntime.onTickRefresh();
   }
 }
@@ -101,6 +288,7 @@ function startTimer() {
     timerRuntime.remainingMs = timerRuntime.totalMs;
   }
   timerRuntime.running = true;
+  timerRuntime.hasStarted = true;
   timerRuntime.endTimestamp = Date.now() + timerRuntime.remainingMs;
   timerRuntime.intervalId = setInterval(syncRemainingFromClock, 250);
   updateDocumentTitle();
@@ -118,6 +306,7 @@ function pauseTimer() {
 
 function resetTimer() {
   pauseTimer();
+  timerRuntime.hasStarted = false;
   timerRuntime.totalMs = getModeDurationMs(timerRuntime.mode);
   timerRuntime.remainingMs = timerRuntime.totalMs;
   updateDocumentTitle();
@@ -125,6 +314,7 @@ function resetTimer() {
 
 function switchMode(mode) {
   pauseTimer();
+  timerRuntime.hasStarted = false;
   timerRuntime.mode = mode;
   timerRuntime.totalMs = getModeDurationMs(mode);
   timerRuntime.remainingMs = timerRuntime.totalMs;
@@ -138,12 +328,16 @@ export function renderFocusView(container) {
   }
 
   // Ensure initial duration matches settings if idle at full duration
-  if (!timerRuntime.running && timerRuntime.remainingMs === timerRuntime.totalMs) {
+  if (!timerRuntime.running && !timerRuntime.hasStarted) {
     timerRuntime.totalMs = getModeDurationMs(timerRuntime.mode);
     timerRuntime.remainingMs = timerRuntime.totalMs;
   }
 
   const state = getState();
+  const cycleTarget = getCycleTarget();
+  const roundsInCycle = timerRuntime.completedFocusRounds % cycleTarget;
+  const currentRoundDisplay = timerRuntime.mode === 'focus' ? roundsInCycle + 1 : roundsInCycle || cycleTarget;
+
   const activeTasks = state.tasks.filter(
     (t) => t.status !== 'archived' && t.status !== 'completed'
   );
@@ -204,16 +398,30 @@ export function renderFocusView(container) {
       el('h1', { className: 'page-title', textContent: 'Focus Mode' }),
       el('p', {
         className: 'page-subtitle',
-        textContent: 'Distraction-free Pomodoro timer linked directly to your tasks',
+        textContent: 'Pomodoro cycle tracking with chimes, auto-breaks, and persistent mini-timer',
       }),
     ]),
   ]);
 
   const modeLabelMap = {
-    focus: 'Focus Session',
+    focus: `Focus · Round ${currentRoundDisplay} of ${cycleTarget}`,
     short: 'Short Break',
     long: 'Long Break',
   };
+
+  const roundDots = el(
+    'div',
+    {
+      className: 'round-dots',
+      title: `Completed ${roundsInCycle} of ${cycleTarget} rounds before long break`,
+    },
+    Array.from({ length: cycleTarget }, (_, idx) => {
+      let cls = 'round-dot';
+      if (idx < roundsInCycle) cls += ' completed';
+      else if (idx === roundsInCycle && timerRuntime.mode === 'focus') cls += ' active';
+      return el('span', { className: cls, ariaHidden: 'true' });
+    })
+  );
 
   const taskSelector = el(
     'select',
@@ -267,6 +475,7 @@ export function renderFocusView(container) {
         },
       }),
     ]),
+    roundDots,
     el('div', { className: 'timer-ring-wrap' }, [
       svgEl,
       el('div', {}, [
@@ -312,12 +521,43 @@ export function renderFocusView(container) {
         {
           type: 'button',
           className: 'btn btn-ghost',
-          title: 'Log current session immediately',
+          title: 'Log elapsed session time and advance cycle',
           onClick: () => {
-            completeCurrentSession();
+            completeCurrentSession({ isManualEarly: true });
           },
         },
         [icon('check', 15), el('span', { textContent: 'Complete Session' })]
+      ),
+    ]),
+    el('div', { className: 'focus-options-row' }, [
+      el('label', { className: 'focus-toggle-label' }, [
+        el('input', {
+          type: 'checkbox',
+          checked: Boolean(state.settings.soundEnabled),
+          onChange: (e) => {
+            updateSettings({ soundEnabled: e.target.checked });
+            if (e.target.checked) playChime('focus');
+          },
+        }),
+        el('span', { textContent: 'Completion chimes' }),
+      ]),
+      el('label', { className: 'focus-toggle-label' }, [
+        el('input', {
+          type: 'checkbox',
+          checked: Boolean(state.settings.autoStartNext),
+          onChange: (e) => updateSettings({ autoStartNext: e.target.checked }),
+        }),
+        el('span', { textContent: 'Auto-start next round' }),
+      ]),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-ghost btn-sm',
+          onClick: () => playChime('focus'),
+          title: 'Preview completion chime',
+        },
+        [icon('volume-2', 14), el('span', { textContent: 'Test Chime' })]
       ),
     ]),
   ]);
@@ -337,14 +577,15 @@ export function renderFocusView(container) {
           el('div', { className: 'kpi-value', style: { fontSize: '1.5rem' }, textContent: `${todayMinutes}m` }),
         ]),
         el('div', {}, [
-          el('div', { className: 'text-muted', style: { fontSize: '0.75rem' }, textContent: 'Total Hours' }),
+          el('div', { className: 'text-muted', style: { fontSize: '0.75rem' }, textContent: 'Cycle Rounds' }),
           el('div', {
             className: 'kpi-value',
             style: { fontSize: '1.5rem' },
-            textContent: `${(totalMinutes / 60).toFixed(1)}h`,
+            textContent: `${timerRuntime.completedFocusRounds}`,
           }),
         ]),
       ]),
+      el('div', { className: 'text-muted mono', style: { fontSize: '0.75rem', marginTop: '10px' }, textContent: `All-time focus logged: ${(totalMinutes / 60).toFixed(1)}h` }),
     ]),
     el('div', { className: 'surface-card', style: { flex: '1' } }, [
       el('div', { className: 'section-header' }, [
@@ -384,4 +625,5 @@ export function renderFocusView(container) {
   container.innerHTML = '';
   container.append(header, el('div', { className: 'focus-layout' }, [clockCard, statsAndHistory]));
   refreshIcons(container);
+  renderFocusMiniBar('focus');
 }

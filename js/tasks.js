@@ -11,6 +11,7 @@ import {
   updateTask,
 } from './state.js';
 import { navigateTo } from './router.js';
+import { createQuickCaptureBar } from './nlp.js';
 import {
   addDaysISO,
   el,
@@ -1030,7 +1031,7 @@ export function renderMyTasksView(container) {
   }
 
   container.innerHTML = '';
-  container.append(header, toolbar);
+  container.append(header, createQuickCaptureBar(), toolbar);
   if (bulkBar) container.appendChild(bulkBar);
   container.appendChild(listCard);
   refreshIcons(container);
@@ -1094,7 +1095,14 @@ export function renderTodayView(container) {
   ]);
 
   container.innerHTML = '';
-  container.append(header, progressCard);
+  container.append(
+    header,
+    createQuickCaptureBar({
+      defaultDueDate: today,
+      placeholder: 'Quick add for today: e.g. "Write launch notes 2pm 45m !high #release"',
+    }),
+    progressCard
+  );
 
   if (overdueTasks.length > 0) {
     const overdueCard = el('div', { className: 'surface-card', style: { marginBottom: '20px' } }, [

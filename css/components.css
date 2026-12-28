@@ -1394,3 +1394,311 @@
   line-height: 1.45;
 }
 
+/* Focus Round Dots & Persistent Mini-Timer Bar */
+.round-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.round-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background-color: transparent;
+  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+
+.round-dot.completed {
+  background-color: var(--primary);
+  border-color: var(--primary);
+}
+
+.round-dot.active {
+  border-color: var(--secondary);
+  background-color: var(--secondary-soft);
+}
+
+.focus-options-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}
+
+.focus-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.focus-toggle-label input {
+  accent-color: var(--primary);
+}
+
+.focus-mini-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 8px 14px;
+  max-width: calc(100vw - 32px);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+
+.focus-mini-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--primary);
+  flex-shrink: 0;
+}
+
+.focus-mini-dot.is-break {
+  background-color: var(--secondary);
+}
+
+.focus-mini-dot.is-paused {
+  opacity: 0.45;
+}
+
+.focus-mini-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.focus-mini-time {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--text-main);
+  flex-shrink: 0;
+}
+
+.focus-mini-task {
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+
+.focus-mini-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* Calendar Time-Block Resize Handle & Resizing State */
+.timeblock-card.is-resizing {
+  z-index: 10;
+  opacity: 0.92;
+  border-color: var(--primary);
+}
+
+.timeblock-resize-handle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 8px;
+  cursor: ns-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.timeblock-resize-handle::after {
+  content: "";
+  width: 22px;
+  height: 2px;
+  border-radius: 2px;
+  background-color: var(--border-strong);
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.timeblock-card:hover .timeblock-resize-handle::after,
+.timeblock-card.is-resizing .timeblock-resize-handle::after {
+  opacity: 1;
+}
+
+/* Natural-Language Quick-Capture Bar */
+.quick-capture-box {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  margin-bottom: 18px;
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+.quick-capture-box:focus-within {
+  border-color: var(--primary);
+}
+
+.quick-capture-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.quick-capture-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.quick-capture-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.875rem;
+  color: var(--text-main);
+  padding: 6px 0;
+}
+
+.quick-capture-input:focus {
+  outline: none;
+}
+
+.quick-capture-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.quick-capture-title-preview {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+/* Analytics 12-Week Activity Heatmap */
+.heatmap-shell {
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.heatmap-inner {
+  display: inline-grid;
+  grid-template-columns: 32px auto;
+  gap: 8px;
+  align-items: start;
+}
+
+.heatmap-day-labels {
+  display: grid;
+  grid-template-rows: repeat(7, 14px);
+  gap: 4px;
+  font-size: 0.6875rem;
+  color: var(--text-muted);
+  line-height: 14px;
+  text-align: right;
+  padding-right: 4px;
+}
+
+.heatmap-grid {
+  display: grid;
+  grid-template-rows: repeat(7, 14px);
+  grid-auto-flow: column;
+  grid-auto-columns: 14px;
+  gap: 4px;
+}
+
+.heatmap-cell {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  transition: transform var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+
+.heatmap-cell:hover {
+  transform: scale(1.18);
+  border-color: var(--text-main);
+}
+
+.heatmap-cell.level-1 {
+  background-color: rgba(139, 92, 246, 0.25);
+  border-color: rgba(139, 92, 246, 0.35);
+}
+
+.heatmap-cell.level-2 {
+  background-color: rgba(139, 92, 246, 0.48);
+  border-color: rgba(139, 92, 246, 0.58);
+}
+
+.heatmap-cell.level-3 {
+  background-color: rgba(139, 92, 246, 0.72);
+  border-color: rgba(139, 92, 246, 0.82);
+}
+
+.heatmap-cell.level-4 {
+  background-color: var(--primary);
+  border-color: var(--primary);
+}
+
+.heatmap-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.heatmap-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.time-accuracy-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.time-accuracy-stat {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .heatmap-cell,
+  .btn,
+  .timeblock-card {
+    transition: none;
+  }
+}
+
+

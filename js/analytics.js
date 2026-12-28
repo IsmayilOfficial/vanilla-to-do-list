@@ -258,8 +258,153 @@ export function renderAnalyticsView(container) {
   const trendCanvas = el('canvas');
   const priorityCanvas = el('canvas');
   const projectCanvas = el('canvas');
+  const estimateCanvas = el('canvas');
+
+  // Build 12-week (84-day) Activity Heatmap
+  const heatmapWeeks = 12;
+  const totalHeatmapDays = heatmapWeeks * 7;
+  const heatmapStart = addDaysISO(today, -(totalHeatmapDays - 1));
+  const dailyActivity = new Map();
+  let totalHeatmapEvents = 0;
+
+  for (let i = 0; i < totalHeatmapDays; i++) {
+    dailyActivity.set(addDaysISO(heatmapStart, i), { tasks: 0, focusMin: 0 });
+  }
+  state.tasks.forEach((t) => {
+    if (t.status === 'completed' && t.completedAt) {
+      const d = t.completedAt.slice(0, 10);
+      if (dailyActivity.has(d)) {
+        dailyActivity.get(d).tasks += 1;
+        totalHeatmapEvents += 1;
+      }
+    }
+  });
+  state.focusSessions.forEach((s) => {
+    if (s.mode === 'focus' && s.completedAt) {
+      const d = s.completedAt.slice(0, 10);
+      if (dailyActivity.has(d)) {
+        dailyActivity.get(d).focusMin += s.durationMinutes || 0;
+        totalHeatmapEvents += 1;
+      }
+    }
+  });
+
+  const heatmapGridEl = el('div', { className: 'heatmap-grid', role: 'grid', ariaLabel: '12-week activity heatmap' });
+  const dayLabels = ['Sun', '', 'Tue', '', 'Thu', '', 'Sat'];
+  const startDow = new Date(heatmapStart + 'T12:00:00').getDay();
+
+  // Pad leading empty slots so rows align to Sun..Sat
+  for (let p = 0; p < startDow; p++) {
+    heatmapGridEl.appendChild(el('div', { style: { width: '14px', height: '14px' }, ariaHidden: 'true' }));
+  }
+
+  for (let i = 0; i < totalHeatmapDays; i++) {
+    const iso = addDaysISO(heatmapStart, i);
+    const entry = dailyActivity.get(iso) || { tasks: 0, focusMin: 0 };
+    const score = entry.tasks + Math.floor(entry.focusMin / 25);
+    const level = score === 0 ? 0 : score === 1 ? 1 : score <= 3 ? 2 : score <= 5 ? 3 : 4;
+    heatmapGridEl.appendChild(
+      el('div', {
+        className: `heatmap-cell ${level > 0 ? `level-${level}` : ''}`,
+        title: `${iso}: ${entry.tasks} task${entry.tasks === 1 ? '' : 's'} completed · ${entry.focusMin}m focus`,
+        ariaLabel: `${iso}: ${entry.tasks} completed, ${entry.focusMin} minutes focus`,
+      })
+    );
+  }
+
+  const heatmapCard = el('div', { className: 'surface-card col-span-12' }, [
+    el('div', { className: 'section-header' }, [
+      el('h2', { className: 'section-title', textContent: '12-Week Activity Heatmap' }),
+      el('span', {
+        className: 'mono text-muted',
+        style: { fontSize: '0.75rem' },
+        textContent: `${totalHeatmapEvents} activity events`,
+      }),
+    ]),
+    el('div', { className: 'heatmap-shell' }, [
+      el('div', { className: 'heatmap-inner' }, [
+        el(
+          'div',
+          { className: 'heatmap-day-labels', ariaHidden: 'true' },
+          dayLabels.map((lbl) => el('span', { textContent: lbl }))
+        ),
+        heatmapGridEl,
+      ]),
+    ]),
+    el('div', { className: 'heatmap-footer' }, [
+      el('span', { textContent: `${heatmapStart} → ${today} · Completed tasks + focus blocks` }),
+      el('div', { className: 'heatmap-legend', ariaHidden: 'true' }, [
+        el('span', { textContent: 'Less', style: { marginRight: '4px' } }),
+        el('span', { className: 'heatmap-cell' }),
+        el('span', { className: 'heatmap-cell level-1' }),
+        el('span', { className: 'heatmap-cell level-2' }),
+        el('span', { className: 'heatmap-cell level-3' }),
+        el('span', { className: 'heatmap-cell level-4' }),
+        el('span', { textContent: 'More', style: { marginLeft: '4px' } }),
+      ]),
+    ]),
+  ]);
+
+  // Estimated vs. Actual Time Analysis
+  const trackedTasks = nonArchived.filter(
+    (t) => (t.estimatedMinutes || 0) > 0 || (t.actualMinutes || 0) > 0
+  );
+  const totalEstMin = trackedTasks.reduce((sum, t) => sum + (t.estimatedMinutes || 0), 0);
+  const totalActMin = trackedTasks.reduce((sum, t) => sum + (t.actualMinutes || 0), 0);
+  const bothTracked = trackedTasks.filter((t) => t.estimatedMinutes > 0 && t.actualMinutes > 0);
+  const accuracyPct =
+    bothTracked.length > 0
+      ? Math.round(
+          (bothTracked.reduce((sum, t) => {
+            const ratio = Math.min(t.estimatedMinutes, t.actualMinutes) / Math.max(t.estimatedMinutes, t.actualMinutes);
+            return sum + ratio;
+          }, 0) /
+            bothTracked.length) *
+            100
+        )
+      : null;
+
+  const varianceMin = totalActMin - totalEstMin;
+  const estVsActualCard = el('div', { className: 'surface-card col-span-12' }, [
+    el('div', { className: 'section-header' }, [
+      el('h2', { className: 'section-title', textContent: 'Estimated vs Actual Time' }),
+      el('span', {
+        className: 'mono text-muted',
+        style: { fontSize: '0.75rem' },
+        textContent:
+          accuracyPct !== null
+            ? `${accuracyPct}% accuracy across ${bothTracked.length} dual-tracked task${bothTracked.length === 1 ? '' : 's'}`
+            : `${trackedTasks.length} tracked task${trackedTasks.length === 1 ? '' : 's'}`,
+      }),
+    ]),
+    el('div', { className: 'time-accuracy-stats' }, [
+      el('div', { className: 'time-accuracy-stat' }, [
+        el('div', { className: 'text-muted', style: { fontSize: '0.75rem' }, textContent: 'Total Estimated' }),
+        el('div', { className: 'mono', style: { fontSize: '1.25rem', fontWeight: '700' }, textContent: `${(totalEstMin / 60).toFixed(1)}h` }),
+      ]),
+      el('div', { className: 'time-accuracy-stat' }, [
+        el('div', { className: 'text-muted', style: { fontSize: '0.75rem' }, textContent: 'Total Actual Logged' }),
+        el('div', { className: 'mono', style: { fontSize: '1.25rem', fontWeight: '700' }, textContent: `${(totalActMin / 60).toFixed(1)}h` }),
+      ]),
+      el('div', { className: 'time-accuracy-stat' }, [
+        el('div', { className: 'text-muted', style: { fontSize: '0.75rem' }, textContent: 'Net Variance' }),
+        el('div', {
+          className: `mono ${varianceMin > 0 ? 'text-warning' : varianceMin < 0 ? 'text-success' : ''}`,
+          style: { fontSize: '1.25rem', fontWeight: '700' },
+          textContent: `${varianceMin > 0 ? '+' : ''}${varianceMin}m`,
+        }),
+      ]),
+    ]),
+    trackedTasks.length === 0
+      ? el('p', {
+          className: 'text-muted',
+          textContent: 'Add estimated minutes on tasks or complete Focus sessions linked to tasks to compare planned vs actual time.',
+        })
+      : el('div', { className: 'chart-box' }, [estimateCanvas]),
+  ]);
 
   const grid = el('div', { className: 'dashboard-grid' }, [
+    heatmapCard,
     el('div', { className: 'surface-card col-span-8' }, [
       el('div', { className: 'section-header' }, [
         el('h2', { className: 'section-title', textContent: 'Tasks Created vs Completed Over Time' }),
@@ -272,6 +417,7 @@ export function renderAnalyticsView(container) {
       ]),
       el('div', { className: 'chart-box' }, [priorityCanvas]),
     ]),
+    estVsActualCard,
     el('div', { className: 'surface-card col-span-12' }, [
       el('div', { className: 'section-header' }, [
         el('h2', { className: 'section-title', textContent: 'Project Performance' }),
@@ -315,6 +461,52 @@ export function renderAnalyticsView(container) {
       },
     });
     activeCharts.add(pChart);
+
+    if (trackedTasks.length > 0) {
+      const sampleTracked = [...trackedTasks]
+        .sort((a, b) => (b.estimatedMinutes + b.actualMinutes) - (a.estimatedMinutes + a.actualMinutes))
+        .slice(0, 7);
+
+      const estChart = new window.Chart(estimateCanvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: sampleTracked.map((t) => (t.title.length > 22 ? `${t.title.slice(0, 20)}…` : t.title)),
+          datasets: [
+            {
+              label: 'Estimated (min)',
+              data: sampleTracked.map((t) => t.estimatedMinutes || 0),
+              backgroundColor: c.secondary,
+              borderRadius: 4,
+            },
+            {
+              label: 'Actual (min)',
+              data: sampleTracked.map((t) => t.actualMinutes || 0),
+              backgroundColor: c.primary,
+              borderRadius: 4,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { labels: { color: c.textMuted, boxWidth: 12 } },
+          },
+          scales: {
+            x: {
+              ticks: { color: c.textMuted, maxRotation: 0 },
+              grid: { display: false },
+            },
+            y: {
+              beginAtZero: true,
+              ticks: { color: c.textMuted, callback: (v) => `${v}m` },
+              grid: { color: c.borderSubtle },
+            },
+          },
+        },
+      });
+      activeCharts.add(estChart);
+    }
 
     if (state.projects.length > 0) {
       const pLabels = state.projects.map((p) => p.name);

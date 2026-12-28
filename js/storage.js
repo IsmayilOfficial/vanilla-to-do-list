@@ -32,6 +32,9 @@ export function createDefaultState() {
       pomodoroFocusMin: 25,
       pomodoroShortMin: 5,
       pomodoroLongMin: 15,
+      roundsBeforeLongBreak: 4,
+      autoStartNext: false,
+      soundEnabled: true,
     },
     meta: {
       migratedLegacyTodos: false,
@@ -219,6 +222,9 @@ export function validateAndNormalizeState(raw) {
     pomodoroFocusMin: Math.min(90, Math.max(1, Number(s.pomodoroFocusMin) || 25)),
     pomodoroShortMin: Math.min(30, Math.max(1, Number(s.pomodoroShortMin) || 5)),
     pomodoroLongMin: Math.min(60, Math.max(1, Number(s.pomodoroLongMin) || 15)),
+    roundsBeforeLongBreak: Math.min(10, Math.max(2, Number(s.roundsBeforeLongBreak) || 4)),
+    autoStartNext: Boolean(s.autoStartNext),
+    soundEnabled: s.soundEnabled === undefined ? true : Boolean(s.soundEnabled),
   };
 
   const m = raw.meta && typeof raw.meta === 'object' ? raw.meta : {};

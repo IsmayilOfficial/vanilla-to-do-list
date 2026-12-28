@@ -150,4 +150,20 @@
     min-width: 0;
     width: 100%;
   }
+
+  .focus-mini-bar {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    transform: none;
+    justify-content: space-between;
+  }
+
+  .focus-mini-task {
+    max-width: 120px;
+  }
+
+  .time-accuracy-stats {
+    grid-template-columns: 1fr;
+  }
 }

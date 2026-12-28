@@ -254,17 +254,81 @@ function renderTimeBlockingGrid(container, dayList, tasksByDate, today) {
       col.appendChild(slot);
     });
 
-    // Render positioned time-block cards
+    // Compute side-by-side column assignments for overlapping time blocks
     const timedTasks = (tasksByDate.get(iso) || [])
       .filter((t) => parseTimeToMinutes(t.dueTime) !== null)
-      .sort((a, b) => a.dueTime.localeCompare(b.dueTime));
+      .map((task) => {
+        const start = parseTimeToMinutes(task.dueTime);
+        const dur = Math.max(30, task.estimatedMinutes || 60);
+        return { task, start, end: start + dur, dur, colIdx: 0, colCount: 1 };
+      })
+      .sort((a, b) => a.start - b.start || b.end - a.end);
 
-    timedTasks.forEach((task) => {
-      const startMins = parseTimeToMinutes(task.dueTime);
-      const durMins = Math.max(30, task.estimatedMinutes || 60);
+    // Group into connected overlap clusters
+    const clusters = [];
+    let currentCluster = [];
+    let clusterMaxEnd = -1;
+    timedTasks.forEach((item) => {
+      if (currentCluster.length === 0 || item.start < clusterMaxEnd) {
+        currentCluster.push(item);
+        clusterMaxEnd = Math.max(clusterMaxEnd, item.end);
+      } else {
+        clusters.push(currentCluster);
+        currentCluster = [item];
+        clusterMaxEnd = item.end;
+      }
+    });
+    if (currentCluster.length > 0) clusters.push(currentCluster);
+
+    clusters.forEach((cluster) => {
+      const colEnds = [];
+      cluster.forEach((item) => {
+        let placed = -1;
+        for (let i = 0; i < colEnds.length; i++) {
+          if (colEnds[i] <= item.start) {
+            placed = i;
+            break;
+          }
+        }
+        if (placed === -1) {
+          placed = colEnds.length;
+          colEnds.push(item.end);
+        } else {
+          colEnds[placed] = item.end;
+        }
+        item.colIdx = placed;
+      });
+      const totalCols = Math.max(1, colEnds.length);
+      cluster.forEach((item) => {
+        item.colCount = totalCols;
+      });
+    });
+
+    timedTasks.forEach(({ task, start: startMins, dur: durMins, colIdx, colCount }) => {
       const topPx = (startMins / 60) * HOUR_HEIGHT;
       const heightPx = Math.max(28, (durMins / 60) * HOUR_HEIGHT - 2);
       const isDone = task.status === 'completed';
+      const leftPct = (colIdx / colCount) * 100;
+      const widthPct = (1 / colCount) * 100;
+      let justResized = false;
+
+      const metaEl =
+        heightPx >= 42
+          ? el('div', {
+              className: 'timeblock-meta mono',
+              textContent: `${task.dueTime} · ${durMins}m${
+                task.recurrence && task.recurrence !== 'none'
+                  ? ` · ${recurrenceLabel(task.recurrence, task.recurrenceInterval)}`
+                  : ''
+              }`,
+            })
+          : null;
+
+      const resizeHandle = el('div', {
+        className: 'timeblock-resize-handle',
+        title: 'Drag to resize duration',
+        ariaHidden: 'true',
+      });
 
       const block = el(
         'div',
@@ -274,10 +338,17 @@ function renderTimeBlockingGrid(container, dayList, tasksByDate, today) {
           style: {
             top: `${topPx}px`,
             height: `${heightPx}px`,
+            left: `calc(${leftPct}% + 3px)`,
+            right: 'auto',
+            width: `calc(${widthPct}% - 6px)`,
             borderColor: priorityColor(task.priority),
           },
-          title: `${task.dueTime} · ${task.title} (${durMins}m)`,
+          title: `${task.dueTime} · ${task.title} (${durMins}m) — Drag bottom edge to resize`,
           onDragstart: (e) => {
+            if (justResized) {
+              e.preventDefault();
+              return;
+            }
             draggedTaskId = task.id;
             if (e.dataTransfer) {
               e.dataTransfer.effectAllowed = 'move';
@@ -285,7 +356,13 @@ function renderTimeBlockingGrid(container, dayList, tasksByDate, today) {
             }
           },
           onClick: (e) => {
-            if (e.target.closest('button.timeblock-check')) return;
+            if (justResized) {
+              justResized = false;
+              return;
+            }
+            if (e.target.closest('button.timeblock-check') || e.target.closest('.timeblock-resize-handle')) {
+              return;
+            }
             openTaskModal(task);
           },
         },
@@ -305,18 +382,56 @@ function renderTimeBlockingGrid(container, dayList, tasksByDate, today) {
               textContent: task.title,
             }),
           ]),
-          heightPx >= 42
-            ? el('div', {
-                className: 'timeblock-meta mono',
-                textContent: `${task.dueTime} · ${durMins}m${
-                  task.recurrence && task.recurrence !== 'none'
-                    ? ` · ${recurrenceLabel(task.recurrence, task.recurrenceInterval)}`
-                    : ''
-                }`,
-              })
-            : null,
+          metaEl,
+          resizeHandle,
         ]
       );
+
+      resizeHandle.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const startY = e.clientY;
+        const origDur = durMins;
+        const maxDur = Math.max(30, 24 * 60 - startMins);
+        let latestDur = origDur;
+
+        block.setAttribute('draggable', 'false');
+        block.classList.add('is-resizing');
+
+        const onMove = (moveEvent) => {
+          const deltaPx = moveEvent.clientY - startY;
+          const deltaMins = Math.round((deltaPx / HOUR_HEIGHT) * 60 / 15) * 15;
+          latestDur = Math.min(maxDur, Math.max(30, origDur + deltaMins));
+          const nextH = Math.max(28, (latestDur / 60) * HOUR_HEIGHT - 2);
+          block.style.height = `${nextH}px`;
+          if (metaEl) {
+            metaEl.textContent = `${task.dueTime} · ${latestDur}m${
+              task.recurrence && task.recurrence !== 'none'
+                ? ` · ${recurrenceLabel(task.recurrence, task.recurrenceInterval)}`
+                : ''
+            }`;
+          }
+        };
+
+        const onUp = () => {
+          document.removeEventListener('pointermove', onMove);
+          document.removeEventListener('pointerup', onUp);
+          block.setAttribute('draggable', 'true');
+          block.classList.remove('is-resizing');
+          if (latestDur !== origDur) {
+            justResized = true;
+            updateTask(task.id, { estimatedMinutes: latestDur });
+            showToast(`Updated duration to ${latestDur}m.`, 'success', 3600, {
+              label: 'Undo',
+              onClick: () => undoLastAction(),
+            });
+          }
+        };
+
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', onUp);
+      });
+
       col.appendChild(block);
     });
 

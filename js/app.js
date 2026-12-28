@@ -26,7 +26,8 @@ import {
 import { openProjectModal, renderProjectsView } from './projects.js';
 import { openGoalModal, renderGoalsView } from './goals.js';
 import { renderCalendarView } from './calendar.js';
-import { initFocusVisibilitySync, renderFocusView } from './focus.js';
+import { initFocusVisibilitySync, renderFocusMiniBar, renderFocusView } from './focus.js';
+import { createQuickCaptureBar } from './nlp.js';
 import {
   computeProductivityStreak,
   createStatusDoughnutChart,
@@ -449,7 +450,7 @@ function renderOverviewView(container) {
   ]);
 
   container.innerHTML = '';
-  container.append(header);
+  container.append(header, createQuickCaptureBar());
   if (guidedCard) container.append(guidedCard);
   container.append(
     kpis,
@@ -498,6 +499,23 @@ function renderSettingsView(container) {
     max: '60',
     value: String(s.pomodoroLongMin),
   });
+  const roundsInput = el('input', {
+    type: 'number',
+    className: 'form-input',
+    min: '2',
+    max: '10',
+    value: String(s.roundsBeforeLongBreak || 4),
+  });
+  const soundCheck = el('input', {
+    type: 'checkbox',
+    checked: s.soundEnabled !== false,
+    style: { accentColor: 'var(--primary)' },
+  });
+  const autoStartCheck = el('input', {
+    type: 'checkbox',
+    checked: Boolean(s.autoStartNext),
+    style: { accentColor: 'var(--primary)' },
+  });
 
   const fileInput = el('input', {
     type: 'file',
@@ -540,6 +558,9 @@ function renderSettingsView(container) {
           pomodoroFocusMin: Math.min(90, Math.max(1, Number(focusInput.value) || 25)),
           pomodoroShortMin: Math.min(30, Math.max(1, Number(shortInput.value) || 5)),
           pomodoroLongMin: Math.min(60, Math.max(1, Number(longInput.value) || 15)),
+          roundsBeforeLongBreak: Math.min(10, Math.max(2, Number(roundsInput.value) || 4)),
+          soundEnabled: soundCheck.checked,
+          autoStartNext: autoStartCheck.checked,
         });
         showToast('Settings saved.', 'success');
       },
@@ -563,6 +584,14 @@ function renderSettingsView(container) {
       el('div', { className: 'form-field' }, [
         el('label', { className: 'form-label', textContent: 'Long Break (min)' }),
         longInput,
+      ]),
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', textContent: 'Rounds Before Long Break' }),
+        roundsInput,
+      ]),
+      el('div', { className: 'form-field full', style: { flexDirection: 'row', flexWrap: 'wrap', gap: '16px', marginTop: '4px' } }, [
+        el('label', { className: 'focus-toggle-label' }, [soundCheck, el('span', { textContent: 'Play completion chimes' })]),
+        el('label', { className: 'focus-toggle-label' }, [autoStartCheck, el('span', { textContent: 'Auto-start next timer round' })]),
       ]),
       el('div', { className: 'form-field full', style: { marginTop: '6px' } }, [
         el('button', { type: 'submit', className: 'btn btn-primary', style: { width: 'fit-content' }, textContent: 'Save Preferences' }),
@@ -819,6 +848,7 @@ function renderActiveRoute() {
 
   syncShellChrome();
   renderNotificationsCenter();
+  renderFocusMiniBar(route);
 }
 
 function wireGlobalControls() {

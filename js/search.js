@@ -1,4 +1,5 @@
 import {
+  addTask,
   canRedo,
   canUndo,
   clearSampleWorkspace,
@@ -12,6 +13,7 @@ import { navigateTo } from './router.js';
 import { openTaskModal } from './tasks.js';
 import { openProjectModal } from './projects.js';
 import { openGoalModal } from './goals.js';
+import { buildParsedSummaryItems, parseNaturalTaskInput } from './nlp.js';
 import { el, icon, refreshIcons, showToast } from './utils.js';
 
 export function openCommandPalette({ onThemeChange } = {}) {
@@ -168,6 +170,33 @@ export function openCommandPalette({ onThemeChange } = {}) {
     if (!q) {
       items.push(...actions.slice(0, 7));
     } else {
+      const parsed = parseNaturalTaskInput(query, { projects: state.projects });
+      const metaParts = buildParsedSummaryItems(parsed);
+      items.push({
+        kind: 'Quick Add',
+        title: `Add task: "${parsed.title || query.trim()}"`,
+        meta: metaParts.length > 0 ? metaParts.join(' · ') : 'Natural-language capture',
+        iconName: 'sparkles',
+        run: () => {
+          const created = addTask({
+            title: parsed.title || query.trim(),
+            priority: parsed.priority,
+            dueDate: parsed.dueDate,
+            dueTime: parsed.dueTime,
+            estimatedMinutes: parsed.estimatedMinutes,
+            tags: parsed.tags,
+            projectId: parsed.projectId,
+            recurrence: parsed.recurrence,
+            recurrenceInterval: parsed.recurrenceInterval,
+          });
+          showToast(
+            metaParts.length > 0
+              ? `Added "${created.title}" · ${metaParts.join(' · ')}`
+              : `Added "${created.title}".`,
+            'success'
+          );
+        },
+      });
       actions.forEach((a) => {
         if (`${a.title} ${a.meta}`.toLowerCase().includes(q)) items.push(a);
       });
